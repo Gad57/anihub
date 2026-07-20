@@ -1,32 +1,60 @@
 package com.gad57.anihub.ui.main
 
-
-
 import android.os.Bundle
-import android.view.View
-import android.view.WindowManager
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.lifecycleScope
 import com.gad57.anihub.ui.navigation.NavGraph
 import com.gad57.anihub.ui.theme.AniHubTheme
+import com.google.firebase.auth.FirebaseAuth
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Устанавливаем чёрный цвет для системной навигации (нижние кнопки)
         window.setNavigationBarColor(android.graphics.Color.BLACK)
-
-        // Настраиваем статус-бар (верхний) — светлые иконки на тёмном фоне
         WindowCompat.getInsetsController(window, window.decorView).apply {
-            isAppearanceLightStatusBars = false // белые иконки на чёрном фоне
+            isAppearanceLightStatusBars = false
+        }
+
+        // ✅ Автоматический анонимный вход в Firebase (с Toast вместо логов)
+        lifecycleScope.launch {
+            try {
+                val auth = FirebaseAuth.getInstance()
+                if (auth.currentUser == null) {
+                    android.widget.Toast.makeText(
+                        this@MainActivity,
+                        "🔐 Создаю анонимного пользователя...",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                    auth.signInAnonymously().await()
+                }
+
+                val uid = auth.currentUser?.uid ?: "null"
+                android.widget.Toast.makeText(
+                    this@MainActivity,
+                    "✅ UID: ${uid.take(8)}...",
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
+
+                Log.d("MainActivity", "✅ UID: $uid")
+            } catch (e: Exception) {
+                android.widget.Toast.makeText(
+                    this@MainActivity,
+                    "❌ Ошибка: ${e.message}",
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
+            }
         }
 
         setContent {
@@ -41,27 +69,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    // Функция для скрытия статус-бара и навигации (для плеера)
     fun hideSystemBars() {
-        window.decorView.systemUiVisibility = (
-                View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                        or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                        or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                        or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                        or View.SYSTEM_UI_FLAG_FULLSCREEN
-                        or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                )
-        // Альтернативный способ для новых версий
         WindowCompat.getInsetsController(window, window.decorView).apply {
-            hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+            hide(WindowInsetsCompat.Type.systemBars())
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
     }
 
-    // Функция для показа статус-бара и навигации (для всех экранов, кроме плеера)
     fun showSystemBars() {
-        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
         WindowCompat.getInsetsController(window, window.decorView).apply {
-            show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+            show(WindowInsetsCompat.Type.systemBars())
         }
     }
 }

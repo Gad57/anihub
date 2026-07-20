@@ -17,6 +17,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.gad57.anihub.data.remote.parser.AnimeParser
 import com.gad57.anihub.domain.model.Anime
+import com.gad57.anihub.data.remote.parser.domain
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
