@@ -35,6 +35,7 @@ import com.google.gson.Gson
 import com.google.gson.annotations.SerializedName
 import okhttp3.*
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.delay
 import kotlin.coroutines.resume
 
 // Цветовая палитра
@@ -71,7 +72,7 @@ fun FeedScreen(onAnimeClick: (String) -> Unit) {
         }
 
         if (result != null) {
-            Log.d("FeedScreen", "📦 Получен JSON: $result")
+            Log.d("FeedScreen", "📦 Получен JSON: ${result.length} симв")
             try {
                 val items = Gson().fromJson(result, Array<FeedItem>::class.java).toList()
                 feedItems = items
@@ -88,20 +89,27 @@ fun FeedScreen(onAnimeClick: (String) -> Unit) {
     Box(modifier = Modifier.fillMaxSize()) {
         when {
             isLoading -> {
-                CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                CircularProgressIndicator(
+                    modifier = Modifier.align(Alignment.Center),
+                    color = Gold
+                )
             }
             feedItems.isNotEmpty() -> {
                 VerticalPager(
                     state = pagerState,
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier.fillMaxSize(),
+                    beyondViewportPageCount = 1  // ✅ Грузим только 1 страницу вперёд/назад
                 ) { page ->
                     val item = feedItems[page]
+                    val isActive = page == pagerState.currentPage
+                    val isNearby = kotlin.math.abs(page - pagerState.currentPage) <= 1
+
                     FeedVideoPlayer(
-                        videoUrl = item.videoUrl,
+                        videoUrl = if (isNearby) item.videoUrl else null,
                         title = item.title,
                         animeId = item.animeId,
                         onAnimeClick = onAnimeClick,
-                        isVisible = page == pagerState.currentPage
+                        isVisible = isActive
                     )
                 }
             }
@@ -124,17 +132,12 @@ fun FeedVideoPlayer(
     onAnimeClick: (String) -> Unit,
     isVisible: Boolean
 ) {
+    // ✅ Если videoUrl null — чёрный фон (для далёких страниц)
     if (videoUrl.isNullOrEmpty()) {
         Box(
             modifier = Modifier.fillMaxSize().background(Color.Black),
             contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = "Видео недоступно",
-                color = Color.White,
-                style = MaterialTheme.typography.bodyLarge
-            )
-        }
+        ) {}  // ✅ Добавили пустые фигурные скобки
         return
     }
 
@@ -142,6 +145,11 @@ fun FeedVideoPlayer(
     val lifecycleOwner = LocalLifecycleOwner.current
     var isPlaying by remember { mutableStateOf(true) }
 
+    // ✅ Прогресс видео
+    var currentPosition by remember { mutableStateOf(0L) }
+    var duration by remember { mutableStateOf(0L) }
+
+    // ✅ Простой ExoPlayer без кастомного loadControl
     val exoPlayer = remember {
         ExoPlayer.Builder(context).build().apply {
             val mediaItem = MediaItem.fromUri(videoUrl)
@@ -149,6 +157,15 @@ fun FeedVideoPlayer(
             prepare()
             playWhenReady = true
             repeatMode = Player.REPEAT_MODE_ONE
+        }
+    }
+
+    // Обновление прогресса
+    LaunchedEffect(exoPlayer, isVisible) {
+        while (isVisible) {
+            currentPosition = exoPlayer.currentPosition
+            duration = exoPlayer.duration.coerceAtLeast(0L)
+            delay(100)
         }
     }
 
@@ -214,6 +231,48 @@ fun FeedVideoPlayer(
             modifier = Modifier.fillMaxSize()
         )
 
+        // ✅ Прогресс-бар сверху (тонкая золотая полоска)
+        if (duration > 0L) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.dp)
+                    .align(Alignment.TopCenter)
+                    .background(Color.White.copy(alpha = 0.2f))
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .fillMaxWidth(
+                            (currentPosition.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+                        )
+                        .background(Gold)
+                )
+            }
+        }
+
+        // ✅ Индикатор паузы (большая Play по центру)
+        if (!isPlaying) {
+            Box(
+                modifier = Modifier
+                    .size(80.dp)
+                    .align(Alignment.Center)
+                    .background(
+                        Color.Black.copy(alpha = 0.5f),
+                        RoundedCornerShape(50.dp)
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.PlayArrow,
+                    contentDescription = "Play",
+                    tint = Color.White,
+                    modifier = Modifier.size(48.dp)
+                )
+            }
+        }
+
+        // ✅ Нижняя панель с кнопками (без названия)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -221,21 +280,10 @@ fun FeedVideoPlayer(
                 .background(BlackTransparent)
                 .padding(horizontal = 16.dp, vertical = 12.dp)
         ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium.copy(
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp
-                ),
-                color = Gold,
-                maxLines = 1
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(44.dp), // ← чуть больше высоты
+                    .height(44.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 // Кнопка "Смотреть"

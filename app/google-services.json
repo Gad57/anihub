@@ -1,0 +1,48 @@
+{
+  "project_info": {
+    "project_number": "887925848247",
+    "firebase_url": "https://anihub-9db49-default-rtdb.europe-west1.firebasedatabase.app",
+    "project_id": "anihub-9db49",
+    "storage_bucket": "anihub-9db49.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:887925848247:android:676396f00fb0263487b532",
+        "android_client_info": {
+          "package_name": "com.gad57.anihub"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "887925848247-nc16gsfl905va8ktssp8dn9r9re2rimg.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.gad57.anihub",
+            "certificate_hash": "b3cbe1826dfe5bb784fe1ef9716c66f58f5c16e5"
+          }
+        },
+        {
+          "client_id": "887925848247-p1jbt1305pq2cm8l80oeqqj6p7fheeb8.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAUOjY_1G3Q0PJFgPc2Dw1k4rz3IwBxwmM"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "887925848247-p1jbt1305pq2cm8l80oeqqj6p7fheeb8.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

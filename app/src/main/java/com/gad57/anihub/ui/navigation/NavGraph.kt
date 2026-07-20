@@ -1,19 +1,21 @@
 package com.gad57.anihub.ui.navigation
 
+import android.util.Log
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.VideoLibrary
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.Scaffold
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -21,84 +23,90 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.gad57.anihub.ui.components.AnimatedBottomBar
+import com.gad57.anihub.ui.components.BottomNavItem
 import com.gad57.anihub.ui.episodes.EpisodesScreen
 import com.gad57.anihub.ui.feed.FeedScreen
+import com.gad57.anihub.ui.genre.GenreScreen
 import com.gad57.anihub.ui.home.HomeScreen
+import com.gad57.anihub.ui.main.MainActivity
 import com.gad57.anihub.ui.player.PlayerScreen
 import com.gad57.anihub.ui.player.PlayerViewModel
 import com.gad57.anihub.ui.profile.ProfileScreen
-import com.gad57.anihub.ui.main.MainActivity
-import com.gad57.anihub.data.remote.parser.Episode
-import com.google.gson.Gson
-import com.google.gson.reflect.TypeToken
-import java.net.URLDecoder
 import java.net.URLEncoder
-import androidx.activity.compose.LocalActivity
-
-private val Gold = Color(0xFFFFD700)
 
 @Composable
 fun NavGraph() {
     val navController = rememberNavController()
-    val activity = LocalContext.current as? MainActivity
+    val context = LocalContext.current
+    val activity = context as? MainActivity
     val playerViewModel: PlayerViewModel = viewModel()
-    val hiddenNavRoutes = listOf("player", "episodes")
+
+    val hiddenBottomBarRoutes = listOf("player")
 
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route?.substringBefore("/") ?: ""
 
+    var lastVisibleTab by remember { mutableStateOf("feed") }
+
+    if (currentRoute !in hiddenBottomBarRoutes) {
+        lastVisibleTab = when (currentRoute) {
+            "feed" -> "feed"
+            "search", "episodes", "genre" -> "search"
+            "profile" -> "profile"
+            else -> "feed"
+        }
+    }
+
+    val selectedTab = lastVisibleTab
+
     LaunchedEffect(currentRoute) {
-        if (currentRoute == "player" || currentRoute == "episodes") {
-            activity?.hideSystemBars()
-        } else {
+        if (currentRoute != "player") {
             activity?.showSystemBars()
         }
     }
 
     Scaffold(
         bottomBar = {
-            val shouldShowBottomBar = currentRoute !in hiddenNavRoutes
+            val shouldShowBottomBar = currentRoute !in hiddenBottomBarRoutes
 
             if (shouldShowBottomBar) {
-                NavigationBar(
-                    containerColor = Color.Black,
-                    tonalElevation = 0.dp
-                ) {
-                    val currentDestination = navBackStackEntry?.destination
+                AnimatedBottomBar(
+                    items = listOf(
+                        BottomNavItem("feed", "Лента", Icons.Filled.VideoLibrary),
+                        BottomNavItem("search", "Главная", Icons.Filled.Home),
+                        BottomNavItem("profile", "Моё", Icons.Filled.Person)
+                    ),
+                    selectedRoute = selectedTab,
+                    onItemSelected = { item ->
+                        Log.d("NavGraph", "🎯 Клик по табу: ${item.route}, current=$currentRoute, selectedTab=$selectedTab")
 
-                    listOf(
-                        NavItem("feed", "Лента", Icons.Filled.VideoLibrary),
-                        NavItem("search", "Поиск", Icons.Filled.Home),
-                        NavItem("profile", "Моё", Icons.Filled.Person)
-                    ).forEach { item ->
-                        val isSelected = currentDestination?.hierarchy?.any { it.route == item.route } == true
-                        NavigationBarItem(
-                            selected = isSelected,
-                            onClick = {
-                                navController.navigate(item.route) {
-                                    popUpTo(navController.graph.findStartDestination().id) {
-                                        saveState = true
-                                    }
-                                    launchSingleTop = true
-                                    restoreState = true
+                        val isCurrentTab = item.route == selectedTab
+
+                        if (isCurrentTab) {
+                            Log.d("NavGraph", "↩️ Возврат на корень таба: ${item.route}")
+
+                            // ✅ ИСПРАВЛЕНИЕ: если мы на "search" (включая поиск) — сбрасываем поиск
+                            if (item.route == "search" && currentRoute == "search") {
+                                Log.d("NavGraph", "🔍 Сбрасываем поиск через SavedStateHandle")
+                                navController.currentBackStackEntry
+                                    ?.savedStateHandle
+                                    ?.set("reset_search", System.currentTimeMillis())
+                            }
+
+                            navController.popBackStack(item.route, inclusive = false)
+                        } else {
+                            Log.d("NavGraph", "➡️ Переход на другой таб: ${item.route}")
+                            navController.navigate(item.route) {
+                                popUpTo(navController.graph.findStartDestination().id) {
+                                    saveState = true
                                 }
-                            },
-                            icon = {
-                                Icon(
-                                    imageVector = item.icon,
-                                    contentDescription = null,
-                                    tint = if (isSelected) Gold else Color.White
-                                )
-                            },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = Gold,
-                                unselectedIconColor = Color.White,
-                                indicatorColor = Color.Transparent
-                            ),
-                            label = null
-                        )
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        }
                     }
-                }
+                )
             }
         }
     ) { innerPadding ->
@@ -115,10 +123,34 @@ fun NavGraph() {
                 )
             }
 
-            composable("search") {
+            composable("search") { backStackEntry ->
+                // ✅ Передаём timestamp сброса в HomeScreen
+                val resetSearchTimestamp = backStackEntry.savedStateHandle
+                    .getLiveData<Long>("reset_search")
+
                 HomeScreen(
+                    resetSearchTrigger = resetSearchTimestamp,
                     onAnimeClick = { animeId, _ ->
+                        Log.d("NavGraph", "🎬 Переход на episodes: $animeId")
                         navController.navigate("episodes/$animeId")
+                    },
+                    onContinueWatching = { progress ->
+                        Log.d(
+                            "NavGraph",
+                            "▶️ Продолжить: ${progress.animeTitle}, " +
+                                    "серия ${progress.episodeIndex}, " +
+                                    "позиция ${progress.position}ms"
+                        )
+                        playerViewModel.applyResumePosition(
+                            position = progress.position,
+                            episodeIndex = progress.episodeIndex
+                        )
+                        navController.navigate("player/${progress.animeId}/${progress.episodeIndex}")
+                    },
+                    onGenreClick = { genreId, genreName ->
+                        Log.d("NavGraph", "🎭 Переход к жанру: $genreName (ID: $genreId)")
+                        val encodedName = URLEncoder.encode(genreName, "UTF-8")
+                        navController.navigate("genre/$genreId/$encodedName")
                     }
                 )
             }
@@ -136,97 +168,60 @@ fun NavGraph() {
                 EpisodesScreen(
                     animeId = animeId,
                     animeTitle = "Загрузка...",
+                    viewModel = playerViewModel,
                     onBack = { navController.popBackStack() },
-                    onEpisodeClick = { episode, qualityMap, index, episodes ->
-                        playerViewModel.episodesList = episodes
-                        playerViewModel.currentEpisodeIndex = index
-
-                        val json = Gson().toJson(qualityMap)
-                        val encodedJson = URLEncoder.encode(json, "UTF-8")
-                        val encodedTitle = URLEncoder.encode(episode.title, "UTF-8")
-                        navController.navigate("player/$encodedJson/$encodedTitle")
+                    onEpisodeClick = { index ->
+                        playerViewModel.applyResumePosition(position = 0L, episodeIndex = index)
+                        navController.navigate("player/$animeId/$index")
                     }
                 )
             }
 
             composable(
-                route = "player/{qualityMapJson}/{episodeTitle}",
+                route = "genre/{genreId}/{genreName}",
                 arguments = listOf(
-                    navArgument("qualityMapJson") { type = NavType.StringType },
-                    navArgument("episodeTitle") { type = NavType.StringType }
+                    navArgument("genreId") { type = NavType.IntType },
+                    navArgument("genreName") { type = NavType.StringType }
                 )
             ) { backStackEntry ->
-                val encodedJson = backStackEntry.arguments?.getString("qualityMapJson") ?: ""
-                val encodedTitle = backStackEntry.arguments?.getString("episodeTitle") ?: "Серия"
+                val genreId = backStackEntry.arguments?.getInt("genreId") ?: 0
+                val genreNameEncoded = backStackEntry.arguments?.getString("genreName") ?: ""
+                val genreName = try {
+                    java.net.URLDecoder.decode(genreNameEncoded, "UTF-8")
+                } catch (e: Exception) {
+                    genreNameEncoded
+                }
 
-                val json = URLDecoder.decode(encodedJson, "UTF-8")
-                val type = object : TypeToken<Map<String, String>>() {}.type
-                val qualityMap: Map<String, String> = Gson().fromJson(json, type)
-
-                val episodeTitle = URLDecoder.decode(encodedTitle, "UTF-8")
-
-                val episodesList = playerViewModel.episodesList
-                var currentEpisodeIndex by remember { mutableStateOf(playerViewModel.currentEpisodeIndex) }
-
-                val onPrevious: (() -> Unit)? = if (currentEpisodeIndex > 0) {
-                    {
-                        val prevIndex = currentEpisodeIndex - 1
-                        val prevEpisode = episodesList.getOrNull(prevIndex)
-                        if (prevEpisode != null) {
-                            currentEpisodeIndex = prevIndex
-                            playerViewModel.currentEpisodeIndex = prevIndex
-                            val prevQualityMap = mapOf(
-                                "1080" to (prevEpisode.videoUrl1080 ?: prevEpisode.videoUrl ?: ""),
-                                "720" to (prevEpisode.videoUrl720 ?: prevEpisode.videoUrl ?: ""),
-                                "480" to (prevEpisode.videoUrl480 ?: prevEpisode.videoUrl ?: "")
-                            ).filter { it.value.isNotEmpty() }
-
-                            val prevJson = Gson().toJson(prevQualityMap)
-                            val encodedPrevJson = URLEncoder.encode(prevJson, "UTF-8")
-                            val encodedPrevTitle = URLEncoder.encode(prevEpisode.title, "UTF-8")
-                            navController.navigate("player/$encodedPrevJson/$encodedPrevTitle")
-                        }
+                GenreScreen(
+                    genreId = genreId,
+                    genreName = genreName,
+                    onBack = { navController.popBackStack() },
+                    onAnimeClick = { animeId, _ ->
+                        navController.navigate("episodes/$animeId")
                     }
-                } else null
+                )
+            }
 
-                val onNext: (() -> Unit)? = if (currentEpisodeIndex < episodesList.size - 1) {
-                    {
-                        val nextIndex = currentEpisodeIndex + 1
-                        val nextEpisode = episodesList.getOrNull(nextIndex)
-                        if (nextEpisode != null) {
-                            currentEpisodeIndex = nextIndex
-                            playerViewModel.currentEpisodeIndex = nextIndex
-                            val nextQualityMap = mapOf(
-                                "1080" to (nextEpisode.videoUrl1080 ?: nextEpisode.videoUrl ?: ""),
-                                "720" to (nextEpisode.videoUrl720 ?: nextEpisode.videoUrl ?: ""),
-                                "480" to (nextEpisode.videoUrl480 ?: nextEpisode.videoUrl ?: "")
-                            ).filter { it.value.isNotEmpty() }
-
-                            val nextJson = Gson().toJson(nextQualityMap)
-                            val encodedNextJson = URLEncoder.encode(nextJson, "UTF-8")
-                            val encodedNextTitle = URLEncoder.encode(nextEpisode.title, "UTF-8")
-                            navController.navigate("player/$encodedNextJson/$encodedNextTitle")
-                        }
-                    }
-                } else null
+            composable(
+                route = "player/{animeId}/{episodeIndex}",
+                arguments = listOf(
+                    navArgument("animeId") { type = NavType.StringType },
+                    navArgument("episodeIndex") { type = NavType.IntType }
+                )
+            ) { backStackEntry ->
+                val animeId = backStackEntry.arguments?.getString("animeId") ?: ""
+                val episodeIndex = backStackEntry.arguments?.getInt("episodeIndex") ?: 0
 
                 PlayerScreen(
-                    videoUrls = qualityMap,
-                    episodeTitle = episodeTitle,
+                    viewModel = playerViewModel,
+                    animeId = animeId,
+                    initialEpisodeIndex = episodeIndex,
                     onBack = {
                         navController.popBackStack()
                         activity?.showSystemBars()
-                    },
-                    onPrevious = onPrevious,
-                    onNext = onNext
+                    }
                 )
             }
         }
     }
 }
-
-data class NavItem(
-    val route: String,
-    val label: String,
-    val icon: ImageVector
-)
