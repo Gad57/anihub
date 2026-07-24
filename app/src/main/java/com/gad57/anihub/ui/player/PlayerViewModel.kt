@@ -11,25 +11,29 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.gad57.anihub.data.local.AppDatabase
 import com.gad57.anihub.data.local.entity.WatchProgress
+import com.gad57.anihub.data.remote.firestore.FirestoreSync
 import com.gad57.anihub.data.remote.parser.AnimeDetails
 import com.gad57.anihub.data.remote.parser.AnimeParser
 import com.gad57.anihub.data.remote.parser.Episode
 import kotlinx.coroutines.launch
+import java.time.LocalDate
 
 private const val TAG = "PlayerViewModel"
 
 class PlayerViewModel(application: Application) : AndroidViewModel(application) {
 
     // ==========================================
-    // 🗄️ КЭШ ДАННЫХ (для быстрого возврата с плеера)
+    // ⚡ КЭШ ДАННЫХ (для быстрого возврата с плеера)
     // ==========================================
+
     var cachedAnimeId: String? = null
     var cachedDetails: AnimeDetails? = null
     val cachedEpisodes = mutableStateListOf<Episode>()
 
     // ==========================================
-    // 📺 ТЕКУЩЕЕ СОСТОЯНИЕ ПЛЕЕРА (Compose State!)
+    // 🎬 ТЕКУЩЕЕ СОСТОЯНИЕ ПЛЕЕРА (Compose State)
     // ==========================================
+
     var currentAnimeId: String? by mutableStateOf(null)
         private set
 
@@ -45,20 +49,28 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         private set
 
     // ==========================================
-    // 💾 СОСТОЯНИЕ ПЛЕЕРА (для resume)
+    // ⏯ СОСТОЯНИЕ ДЛЯ RESUME
     // ==========================================
+
     var savedPosition: Long by mutableStateOf(0L)
         private set
 
     var wasPlaying: Boolean by mutableStateOf(false)
         private set
 
-    // Внутреннее состояние для восстановления между экранами
+    var lastKnownDuration: Long by mutableStateOf(0L)
+        private set
+
     private var playerStateToRestore: Pair<Long, Boolean>? = null
 
+    private var pendingTitle: String = ""
+
+    private var loadJob: kotlinx.coroutines.Job? = null
+
     // ==========================================
-    // 🗃️ БАЗА ДАННЫХ
+    // 🗄 БАЗА ДАННЫХ
     // ==========================================
+
     private var db: AppDatabase? = null
     private var watchProgressDao: com.gad57.anihub.data.local.dao.WatchProgressDao? = null
 
@@ -69,34 +81,50 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     // ==========================================
-    // 🎯 УПРАВЛЕНИЕ СЕРИЯМИ
+    // 📚 УПРАВЛЕНИЕ СЕРИЯМИ
     // ==========================================
 
-    /**
-     * Установить список серий (вызывается из EpisodesScreen).
-     */
-    fun setEpisodes(animeId: String, title: String, episodes: List<Episode>, startIndex: Int) {
+    fun setEpisodes(
+        animeId: String,
+        title: String,
+        episodes: List<Episode>,
+        startIndex: Int
+    ) {
         this.currentAnimeId = animeId
-        this.animeTitle = title
 
-        // ✅ Правильно очищаем и заполняем mutableStateList
+        if (title.isNotBlank()) {
+            this.animeTitle = title
+        }
+
         episodesList.clear()
         episodesList.addAll(episodes)
 
-        currentEpisodeIndex = startIndex.coerceIn(0, (episodes.size - 1).coerceAtLeast(0))
-        Log.d(TAG, "📺 Установлено ${episodes.size} серий, индекс: $startIndex")
+        currentEpisodeIndex = startIndex.coerceIn(
+            0,
+            (episodes.size - 1).coerceAtLeast(0)
+        )
+
+        lastKnownDuration = 0L
+
+        Log.d(TAG, "📺 Установлено ${episodes.size} серий, индекс: $currentEpisodeIndex")
     }
 
-    /**
-     * Загрузить серии с сервера.
-     */
-    fun loadEpisodes(animeId: String, title: String, startIndex: Int) {
-        viewModelScope.launch {
+    fun loadEpisodes(
+        animeId: String,
+        title: String,
+        startIndex: Int
+    ) {
+        loadJob?.cancel()
+
+        loadJob = viewModelScope.launch {
             isLoading = true
+
             try {
                 val parser = AnimeParser()
                 val episodes = parser.fetchEpisodes(animeId)
+
                 setEpisodes(animeId, title, episodes, startIndex)
+
                 Log.d(TAG, "✅ Загружено ${episodes.size} серий")
             } catch (e: Exception) {
                 Log.e(TAG, "❌ Ошибка загрузки серий: ${e.message}")
@@ -106,159 +134,288 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    /**
-     * Сохранить данные в кэш (для быстрого возврата).
-     */
-    fun cacheAnimeData(animeId: String, details: AnimeDetails?, episodes: List<Episode>) {
+    fun loadAnimeForPlayer(
+        animeId: String,
+        startIndex: Int
+    ) {
+        loadJob?.cancel()
+
+        loadJob = viewModelScope.launch {
+            isLoading = true
+
+            try {
+                val parser = AnimeParser()
+
+                val details = parser.fetchAnimeDetails(animeId)
+                val episodes = parser.fetchEpisodes(animeId)
+
+                cacheAnimeData(animeId, details, episodes)
+
+                val title = details?.title?.takeIf { it.isNotBlank() }
+                    ?: pendingTitle
+
+                setEpisodes(animeId, title, episodes, startIndex)
+
+                pendingTitle = ""
+
+                Log.d(
+                    TAG,
+                    "✅ loadAnimeForPlayer: ${details?.title}, серий: ${episodes.size}"
+                )
+            } catch (e: Exception) {
+                Log.e(TAG, "❌ Ошибка loadAnimeForPlayer: ${e.message}")
+            } finally {
+                isLoading = false
+            }
+        }
+    }
+
+    fun ensureLoadingForAnime(animeId: String) {
+        if (currentAnimeId != animeId) {
+            isLoading = true
+        }
+    }
+
+    fun cacheAnimeData(
+        animeId: String,
+        details: AnimeDetails?,
+        episodes: List<Episode>
+    ) {
         this.cachedAnimeId = animeId
         this.cachedDetails = details
+
         cachedEpisodes.clear()
         cachedEpisodes.addAll(episodes)
+
+        if (currentAnimeId == animeId) {
+            details?.title
+                ?.takeIf { it.isNotBlank() }
+                ?.let { animeTitle = it }
+        }
+
         Log.d(TAG, "💾 Данные закэшированы: animeId=$animeId, episodes=${episodes.size}")
     }
 
     // ==========================================
-    // 🎬 РАБОТА С ТЕКУЩИМ ЭПИЗОДОМ
+    // 🎞 РАБОТА С ТЕКУЩИМ ЭПИЗОДОМ
     // ==========================================
 
-    /**
-     * Получить текущий эпизод.
-     */
     fun getCurrentEpisode(): Episode? {
         return episodesList.getOrNull(currentEpisodeIndex)
     }
 
-    /**
-     * Получить мапу качества для текущего эпизода.
-     * Ключи: "480", "720", "1080", "auto"
-     */
     fun getCurrentQualityMap(): Map<String, String>? {
         val episode = getCurrentEpisode() ?: return null
+
         val map = mutableMapOf<String, String>()
 
-        // Логируем все доступные поля для отладки
-        Log.d(TAG, "🔍 Поля эпизода: " +
-                "videoUrl=${episode.videoUrl?.take(30)}, " +
-                "480=${episode.videoUrl480?.take(30)}, " +
-                "720=${episode.videoUrl720?.take(30)}, " +
-                "1080=${episode.videoUrl1080?.take(30)}")
+        Log.d(
+            TAG,
+            "🔎 Поля эпизода: " +
+                    "videoUrl=${episode.videoUrl?.take(30)}, " +
+                    "480=${episode.videoUrl480?.take(30)}, " +
+                    "720=${episode.videoUrl720?.take(30)}, " +
+                    "1080=${episode.videoUrl1080?.take(30)}"
+        )
 
-        // Добавляем только если URL действительно есть
         episode.videoUrl480?.takeIf { it.isNotBlank() }?.let { map["480"] = it }
         episode.videoUrl720?.takeIf { it.isNotBlank() }?.let { map["720"] = it }
         episode.videoUrl1080?.takeIf { it.isNotBlank() }?.let { map["1080"] = it }
 
-        // Fallback: если нет 1080, но есть auto — добавляем как "1080"
         if (!map.containsKey("1080")) {
             episode.videoUrl?.takeIf { it.isNotBlank() }?.let { map["1080"] = it }
         } else {
-            // Если 1080 есть — добавляем auto отдельно
             episode.videoUrl?.takeIf { it.isNotBlank() }?.let { map["auto"] = it }
         }
 
-        Log.d(TAG, "📊 Итоговая карта качеств: ${map.keys}")
+        Log.d(TAG, "🎚 Итоговая карта качеств: ${map.keys}")
+
         return if (map.isNotEmpty()) map else null
     }
 
-    /**
-     * Переключиться на предыдущую серию.
-     */
     fun previousEpisode(): Boolean {
         if (currentEpisodeIndex > 0) {
+            // ✅ Сохраняем прогресс текущей серии перед переключением
+            savePlayerStateNow(savedPosition, lastKnownDuration, wasPlaying)
+
             currentEpisodeIndex -= 1
-            savedPosition = 0L  // ✅ Сбрасываем позицию для новой серии
+            savedPosition = 0L
+            lastKnownDuration = 0L
+
             Log.d(TAG, "⬅️ Предыдущая серия: $currentEpisodeIndex")
             return true
         }
+
         return false
     }
 
-    /**
-     * Переключиться на следующую серию.
-     */
     fun nextEpisode(): Boolean {
         val maxIndex = episodesList.size - 1
+
         if (currentEpisodeIndex < maxIndex) {
+            // ✅ Сохраняем прогресс текущей серии перед переключением
+            savePlayerStateNow(savedPosition, lastKnownDuration, wasPlaying)
+
             currentEpisodeIndex += 1
-            savedPosition = 0L  // ✅ Сбрасываем позицию для новой серии
+            savedPosition = 0L
+            lastKnownDuration = 0L
+
             Log.d(TAG, "➡️ Следующая серия: $currentEpisodeIndex")
             return true
         }
+
         return false
     }
 
     // ==========================================
-    // 💾 СОХРАНЕНИЕ/ВОССТАНОВЛЕНИЕ ПРОГРЕССА
+    // 💾 СОХРАНЕНИЕ / ВОССТАНОВЛЕНИЕ ПРОГРЕССА
     // ==========================================
 
-    /**
-     * Сохранить состояние плеера (throttled, раз в 500мс).
-     */
-    fun savePlayerState(position: Long, playing: Boolean) {
+    fun savePlayerState(position: Long, duration: Long, playing: Boolean) {
         savedPosition = position
         wasPlaying = playing
+
+        if (duration > 0L) {
+            lastKnownDuration = duration
+        }
     }
 
-    /**
-     * Быстрое сохранение в БД (при onPause/остановке).
-     */
-    fun savePlayerStateNow(position: Long, playing: Boolean) {
+    fun savePlayerStateNow(position: Long, duration: Long, playing: Boolean) {
         val episode = getCurrentEpisode() ?: return
         val animeId = currentAnimeId ?: return
 
         savedPosition = position
         wasPlaying = playing
 
+        val finalDuration = if (duration > 0L) duration else lastKnownDuration
+
+        if (finalDuration > 0L) {
+            lastKnownDuration = finalDuration
+        }
+
+        val finalTitle = animeTitle.ifBlank {
+            cachedDetails?.title ?: ""
+        }
+
         viewModelScope.launch {
             try {
                 val progress = WatchProgress(
                     animeId = animeId,
-                    animeTitle = animeTitle,
+                    animeTitle = finalTitle,
                     posterUrl = cachedDetails?.posterUrl,
                     episodeIndex = currentEpisodeIndex,
                     episodeNumber = episode.number,
                     episodeTitle = episode.title,
                     position = position,
-                    duration = 0L,
-                    updatedAt = System.currentTimeMillis()
+                    duration = finalDuration,
+                    updatedAt = System.currentTimeMillis(),
+                    genres = cachedDetails?.genres?.joinToString(",") ?: ""
                 )
+
                 watchProgressDao?.upsertProgress(progress)
-                Log.d(TAG, "✅ Прогресс сохранён в БД")
+                FirestoreSync.pushProgress(progress)
+
+                // ✅ Обновляем стрик и статистику
+                updateStreakAndStats()
+
+                Log.d(TAG, "✅ Прогресс сохранён: ep=${episode.number}, pos=${position}ms")
             } catch (e: Exception) {
                 Log.e(TAG, "❌ Ошибка сохранения: ${e.message}")
             }
         }
     }
 
-    /**
-     * Получить состояние для восстановления (НЕ очищает).
-     * Вызывается из PlayerScreen при первом запуске.
-     */
+    // ==========================================
+    // 🔥 СТРИК И СТАТИСТИКА
+    // ==========================================
+
+    private suspend fun updateStreakAndStats() {
+        try {
+            val profileDao = db?.userProfileDao() ?: return
+            val profile = profileDao.getProfile() ?: return
+
+            val today = LocalDate.now().toEpochDay()
+            val lastWatch = profile.lastWatchDate
+
+            // Считаем стрик
+            val newStreak = when {
+                lastWatch == today -> profile.streakDays
+                lastWatch == today - 1 -> profile.streakDays + 1
+                else -> 1
+            }
+
+            // Общее количество серий
+            val totalEpisodes = watchProgressDao?.getTotalWatchedEpisodes()?.toInt() ?: 0
+
+            profileDao.insertProfile(
+                profile.copy(
+                    streakDays = newStreak,
+                    lastWatchDate = today,
+                    totalEpisodesWatched = totalEpisodes,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+
+            Log.d(TAG, "🔥 Стрик: $newStreak дней, серий: $totalEpisodes")
+        } catch (e: Exception) {
+            Log.e(TAG, "❌ Ошибка обновления стрика: ${e.message}")
+        }
+    }
+
+    // ==========================================
+    // ⏯ ВОССТАНОВЛЕНИЕ
+    // ==========================================
+
     fun getPlayerStateToRestore(): Pair<Long, Boolean>? {
         return playerStateToRestore
     }
 
-    /**
-     * Очистить состояние после применения.
-     * Вызывается из LaunchedEffect после использования состояния.
-     */
     fun clearPlayerState() {
         playerStateToRestore = null
         Log.d(TAG, "🧹 Состояние плеера очищено")
     }
 
-    /**
-     * Применить позицию для resume (из "Продолжить просмотр").
-     * Вызывается из NavGraph перед переходом в PlayerScreen.
-     */
+    fun consumeResumePosition() {
+        savedPosition = 0L
+        wasPlaying = false
+        playerStateToRestore = null
+    }
+
     fun applyResumePosition(position: Long, episodeIndex: Int) {
+        savedPosition = position
+        wasPlaying = position > 0L
         playerStateToRestore = Pair(position, position > 0L)
-        currentEpisodeIndex = episodeIndex
-        Log.d(TAG, "▶️ Resume позиция: ${position}ms, индекс: $episodeIndex")
+
+        currentEpisodeIndex = if (episodesList.isEmpty()) {
+            episodeIndex
+        } else {
+            episodeIndex.coerceIn(
+                0,
+                (episodesList.size - 1).coerceAtLeast(0)
+            )
+        }
+
+        Log.d(TAG, "▶️ Resume позиция: ${position}ms, индекс: $currentEpisodeIndex")
+    }
+
+    fun prepareContinueWatching(
+        animeId: String,
+        title: String,
+        position: Long,
+        episodeIndex: Int
+    ) {
+        pendingTitle = title
+
+        applyResumePosition(position, episodeIndex)
+
+        Log.d(
+            TAG,
+            "▶️ prepareContinueWatching: $title, animeId=$animeId, ep=$episodeIndex"
+        )
     }
 
     override fun onCleared() {
         super.onCleared()
-        Log.d(TAG, "🧹 PlayerViewModel очищен")
+        Log.d(TAG, "🧼 PlayerViewModel очищен")
     }
 }

@@ -22,7 +22,8 @@ data class WatchProgress(
     val position: Long,       // Позиция в миллисекундах внутри серии
     val duration: Long,       // Общая длительность серии в мс
 
-    val updatedAt: Long = System.currentTimeMillis()  // Когда последний раз смотрели
+    val updatedAt: Long = System.currentTimeMillis(),
+    val genres: String = ""
 ) {
     /**
      * Прогресс просмотра серии в процентах (0.0 - 1.0)

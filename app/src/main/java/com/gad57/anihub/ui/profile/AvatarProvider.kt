@@ -3,38 +3,35 @@ package com.gad57.anihub.ui.profile
 import kotlin.random.Random
 
 /**
- * Провайдер случайных аниме-аватаров.
- * Использует публичные картинки персонажей из аниме.
+ * Провайдер аватаров через DiceBear API.
+ * Генерирует уникальные стилизованные аватары.
+ * Работает бесплатно, без ограничений, без hotlink-защиты.
  */
 object AvatarProvider {
 
-    // URL картинок аниме-персонажей (публичные CDN)
-    private val animeAvatars = listOf(
-        "https://cdn.myanimelist.net/images/characters/9/310307.jpg",  // Naruto
-        "https://cdn.myanimelist.net/images/characters/15/383517.jpg", // Goku
-        "https://cdn.myanimelist.net/images/characters/9/90494.jpg",   // Luffy
-        "https://cdn.myanimelist.net/images/characters/2/284129.jpg",  // Ichigo
-        "https://cdn.myanimelist.net/images/characters/9/241413.jpg",  // Levi
-        "https://cdn.myanimelist.net/images/characters/11/310387.jpg", // Saitama
-        "https://cdn.myanimelist.net/images/characters/16/383237.jpg", // Light Yagami
-        "https://cdn.myanimelist.net/images/characters/15/270519.jpg", // Edward Elric
-        "https://cdn.myanimelist.net/images/characters/11/38503.jpg",  // Spike Spiegel
-        "https://cdn.myanimelist.net/images/characters/15/261715.jpg"  // Gojo Satoru
+    private val avatarSeeds = listOf(
+        "Naruto", "Goku", "Luffy", "Ichigo", "Levi",
+        "Saitama", "Light", "Edward", "Spike", "Gojo",
+        "Tanjiro", "Eren", "Deku", "Kakashi", "Zoro"
     )
 
     /**
-     * Возвращает случайный URL аватара на основе seed.
+     * Возвращает URL аватара на основе seed.
      * Один и тот же seed всегда даёт один и тот же аватар.
      */
     fun getRandomAvatar(seed: String = "default"): String {
         val random = Random(seed.hashCode().toLong().coerceAtLeast(0))
-        val index = random.nextInt(animeAvatars.size)
-        return animeAvatars[index]
+        val avatarSeed = avatarSeeds[random.nextInt(avatarSeeds.size)]
+        return "https://api.dicebear.com/9.x/adventurer/png?seed=$avatarSeed&size=200&backgroundColor=1a1a2e"
     }
 
     /**
      * Возвращает все доступные аватары (для экрана выбора).
      */
-    fun getAllAvatars(): List<String> = animeAvatars
+    fun getAllAvatars(): List<String> {
+        return avatarSeeds.map { seed ->
+            "https://api.dicebear.com/9.x/adventurer/png?seed=$seed&size=200&backgroundColor=1a1a2e"
+        }
+    }
 }
 

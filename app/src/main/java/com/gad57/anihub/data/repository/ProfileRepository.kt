@@ -7,6 +7,7 @@ import com.gad57.anihub.ui.profile.AvatarProvider
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.tasks.await
+import com.gad57.anihub.data.remote.firestore.FirestoreSync
 
 private const val TAG = "ProfileRepository"
 
@@ -84,34 +85,53 @@ class ProfileRepository(
     suspend fun getStats(): ProfileStats {
         val profile = getProfile()
 
-        // ✅ ВРЕМЕННАЯ ЗАГЛУШКА — без обращения к watchProgressDao
+        val animeCount = db.watchProgressDao().getWatchedAnimeCount()
+        val totalEpisodes = db.watchProgressDao().getTotalWatchedEpisodes()?.toInt() ?: 0
+        // ✅ 1 серия ≈ 20 минут (стандарт аниме)
+        val hoursWatched = totalEpisodes * 20f / 60f
+
+        // ✅ Считаем любимый жанр
+        val favoriteGenre = calculateFavoriteGenre()
+
         return ProfileStats(
-            animeCount = 0,
-            totalEpisodes = 0,
-            hoursWatched = 0f,
-            favoriteGenre = "Сёнэн",
+            animeCount = animeCount,
+            totalEpisodes = totalEpisodes,
+            hoursWatched = hoursWatched,
+            favoriteGenre = "—",
             streakDays = profile.streakDays
         )
     }
+    /**
+     * Подсчёт любимого жанра из истории просмотров.
+     */
+    private suspend fun calculateFavoriteGenre(): String {
+        return try {
+            val allProgress = db.watchProgressDao().getAllWatchProgress()
+            val genreCount = mutableMapOf<String, Int>()
+
+            allProgress.forEach { progress ->
+                if (progress.genres.isNotBlank()) {
+                    progress.genres.split(",").forEach { genre ->
+                        val trimmed = genre.trim()
+                        if (trimmed.isNotEmpty()) {
+                            genreCount[trimmed] = (genreCount[trimmed] ?: 0) + 1
+                        }
+                    }
+                }
+            }
+
+            genreCount.maxByOrNull { it.value }?.key ?: "—"
+        } catch (e: Exception) {
+            "—"
+        }
+    }
+
 
     /**
      * Синхронизировать профиль с Firestore.
      */
     private suspend fun syncToFirestore(profile: UserProfile) {
-        try {
-            val uid = profile.firebaseUid ?: return
-            val data = mapOf(
-                "name" to profile.name,
-                "avatarUrl" to profile.avatarUrl,
-                "totalEpisodesWatched" to profile.totalEpisodesWatched,
-                "streakDays" to profile.streakDays,
-                "updatedAt" to profile.updatedAt
-            )
-            firestore.collection("users").document(uid).set(data)
-            Log.d(TAG, "☁️ Синхронизировано с Firestore")
-        } catch (e: Exception) {
-            Log.e(TAG, "❌ Ошибка синхронизации: ${e.message}")
-        }
+        FirestoreSync.pushProfile(profile)
     }
 
     /**
@@ -140,6 +160,7 @@ class ProfileRepository(
             Log.e(TAG, "❌ Ошибка входа: ${e.message}")
         }
     }
+
 }
 
 /**

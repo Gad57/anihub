@@ -12,6 +12,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -34,10 +35,12 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Size
+import com.gad57.anihub.data.local.AppDatabase
 import com.gad57.anihub.data.remote.parser.AnimeDetails
 import com.gad57.anihub.data.remote.parser.AnimeParser
 import com.gad57.anihub.data.remote.parser.Episode
 import com.gad57.anihub.ui.player.PlayerViewModel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 private val Gold = Color(0xFFFFD700)
@@ -53,7 +56,9 @@ fun EpisodesScreen(
     animeTitle: String,
     viewModel: PlayerViewModel,
     onBack: () -> Unit,
-    onEpisodeClick: (Int) -> Unit
+    onEpisodeClick: (Int) -> Unit,
+    isSaved: Boolean = false,
+    onToggleFavorite: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val listState = rememberLazyListState()
@@ -63,6 +68,7 @@ fun EpisodesScreen(
     var isLoadingDetails by remember { mutableStateOf(true) }
     var isLoadingEpisodes by remember { mutableStateOf(true) }
     var isDescriptionExpanded by remember { mutableStateOf(false) }
+    var lastWatchedEpisode by remember { mutableStateOf(0) }
 
     val isScrolledDown by remember {
         derivedStateOf {
@@ -71,14 +77,26 @@ fun EpisodesScreen(
         }
     }
 
-    // ✅ ЗАГРУЗКА С КЭШЕМ: если данные уже есть в ViewModel — используем их мгновенно
+    // ==========================================
+    // ЗАГРУЗКА ДАННЫХ + ПРОГРЕСС ПРОСМОТРА
+    // ==========================================
+
     LaunchedEffect(animeId) {
         Log.d(TAG, "🚀 Загружаем данные для animeId=$animeId")
         val parser = AnimeParser()
 
+        // ✅ Загружаем прогресс просмотра из Room
+        try {
+            val dao = AppDatabase.getInstance(context).watchProgressDao()
+            val progress = dao.getByAnimeId(animeId).first()
+            lastWatchedEpisode = progress?.episodeNumber ?: 0
+            Log.d(TAG, "📺 Последняя просмотренная серия: $lastWatchedEpisode")
+        } catch (e: Exception) {
+            lastWatchedEpisode = 0
+        }
+
         // Проверяем кэш в ViewModel
         if (viewModel.cachedAnimeId == animeId) {
-            // ✅ Данные из кэша — мгновенно!
             details = viewModel.cachedDetails
             if (viewModel.cachedEpisodes.isNotEmpty() && viewModel.episodesList.isEmpty()) {
                 viewModel.setEpisodes(animeId, viewModel.cachedDetails?.title ?: animeTitle, viewModel.cachedEpisodes, 0)
@@ -87,7 +105,6 @@ fun EpisodesScreen(
             isLoadingEpisodes = false
             Log.d(TAG, "✅ Использован кэш из ViewModel")
         } else {
-            // Загружаем с сервера параллельно
             val detailsJob = launch {
                 try {
                     val fetchedDetails = parser.fetchAnimeDetails(animeId)
@@ -117,7 +134,6 @@ fun EpisodesScreen(
             detailsJob.join()
             episodesJob.join()
 
-            // ✅ Сохраняем в кэш ViewModel для следующего возврата
             viewModel.cacheAnimeData(animeId, details, viewModel.episodesList)
         }
     }
@@ -133,7 +149,9 @@ fun EpisodesScreen(
                     details = details,
                     animeTitle = animeTitle,
                     isLoadingDetails = isLoadingDetails,
-                    onBack = onBack  // ✅ Передаём onBack
+                    onBack = onBack,
+                    isSaved = isSaved,
+                    onToggleFavorite = onToggleFavorite
                 )
             }
 
@@ -241,7 +259,7 @@ fun EpisodesScreen(
                 }
             }
 
-            // 📺 СПИСОК СЕРИЙ (со стабильными ключами)
+            // 📺 СПИСОК СЕРИЙ
             if (isLoadingEpisodes) {
                 item {
                     Box(
@@ -252,13 +270,14 @@ fun EpisodesScreen(
                     }
                 }
             } else {
-                items(
+                itemsIndexed(
                     items = viewModel.episodesList,
-                    key = { episode -> episode.id }
-                ) { episode ->
-                    val index = viewModel.episodesList.indexOf(episode)
+                    key = { _, episode -> episode.id }
+                ) { index, episode ->
                     EpisodeItem(
                         episode = episode,
+                        isWatched = episode.number <= lastWatchedEpisode,
+                        isCurrent = episode.number == lastWatchedEpisode + 1,
                         onClick = { onEpisodeClick(index) }
                     )
                 }
@@ -286,7 +305,7 @@ fun EpisodesScreen(
 }
 
 // ==========================================
-// 🎨 БАННЕР С СКЕЛЕТОНОМ И КНОПКОЙ НАЗАД
+// 🎨 БАННЕР
 // ==========================================
 
 @Composable
@@ -294,7 +313,9 @@ private fun BannerSection(
     details: AnimeDetails?,
     animeTitle: String,
     isLoadingDetails: Boolean,
-    onBack: () -> Unit  // ✅ Теперь принимает onBack
+    onBack: () -> Unit,
+    isSaved: Boolean = false,
+    onToggleFavorite: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val posterUrl = details?.posterUrl
@@ -311,7 +332,7 @@ private fun BannerSection(
                     .crossfade(true)
                     .size(Size(1080, 1260))
                     .build(),
-                contentDescription = details.title,
+                contentDescription = details?.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
@@ -355,9 +376,8 @@ private fun BannerSection(
                 )
         )
 
-        // ✅ КНОПКА НАЗАД ТЕПЕРЬ РАБОТАЕТ
         IconButton(
-            onClick = onBack,  // ✅ Используем переданный onBack
+            onClick = onBack,
             modifier = Modifier
                 .padding(16.dp)
                 .align(Alignment.TopStart)
@@ -370,6 +390,23 @@ private fun BannerSection(
                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                 contentDescription = "Назад",
                 tint = Color.White
+            )
+        }
+
+        IconButton(
+            onClick = onToggleFavorite,
+            modifier = Modifier
+                .padding(16.dp)
+                .align(Alignment.TopEnd)
+                .background(
+                    Color.Black.copy(alpha = 0.5f),
+                    RoundedCornerShape(50)
+                )
+        ) {
+            Icon(
+                imageVector = if (isSaved) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                contentDescription = if (isSaved) "Убрать из избранного" else "В избранное",
+                tint = if (isSaved) Color(0xFFFF5722) else Color.White
             )
         }
 
@@ -414,6 +451,124 @@ private fun BannerSection(
         }
     }
 }
+
+// ==========================================
+// 📺 КАРТОЧКА СЕРИИ (с прогрессом просмотра)
+// ==========================================
+
+@Composable
+private fun EpisodeItem(
+    episode: Episode,
+    isWatched: Boolean,
+    isCurrent: Boolean,
+    onClick: () -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 6.dp)
+            .clickable { onClick() },
+        colors = CardDefaults.cardColors(
+            containerColor = when {
+                isCurrent -> Gold.copy(alpha = 0.1f)
+                isWatched -> Color.White.copy(alpha = 0.02f)
+                else -> Color.White.copy(alpha = 0.05f)
+            }
+        ),
+        shape = RoundedCornerShape(12.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // Кружок с номером серии
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .background(
+                        brush = when {
+                            isWatched -> Brush.horizontalGradient(
+                                colors = listOf(
+                                    Color.Gray.copy(alpha = 0.4f),
+                                    Color.Gray.copy(alpha = 0.3f)
+                                )
+                            )
+                            else -> GoldGradient
+                        },
+                        shape = RoundedCornerShape(50)
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isWatched) {
+                    Icon(
+                        imageVector = Icons.Default.Check,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.6f),
+                        modifier = Modifier.size(18.dp)
+                    )
+                } else {
+                    Text(
+                        text = "${episode.number}",
+                        color = Color.Black,  // ✅ всегда чёрный на золотом фоне
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.width(14.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = episode.title ?: "Серия ${episode.number}",
+                    color = when {
+                        isWatched -> Color.White.copy(alpha = 0.35f)
+                        isCurrent -> Gold
+                        else -> Color.White
+                    },
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = when {
+                        isWatched -> "Просмотрено"
+                        isCurrent -> "Продолжить"
+                        else -> "Серия ${episode.number}"
+                    },
+                    color = when {
+                        isWatched -> Color.White.copy(alpha = 0.25f)
+                        isCurrent -> Gold.copy(alpha = 0.7f)
+                        else -> Color.White.copy(alpha = 0.5f)
+                    },
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+
+            // Иконка справа
+            Icon(
+                imageVector = when {
+                    isWatched -> Icons.Default.CheckCircle
+                    else -> Icons.Default.PlayCircle
+                },
+                contentDescription = null,
+                tint = when {
+                    isWatched -> Color.White.copy(alpha = 0.2f)
+                    isCurrent -> Gold
+                    else -> Gold.copy(alpha = 0.6f)
+                },
+                modifier = Modifier.size(32.dp)
+            )
+        }
+    }
+}
+
+// ==========================================
+// ВСПОМОГАТЕЛЬНЫЕ КОМПОНЕНТЫ
+// ==========================================
 
 @Composable
 private fun SmartFloatingButton(
@@ -493,68 +648,5 @@ private fun GenreChip(text: String) {
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.Medium
         )
-    }
-}
-
-@Composable
-private fun EpisodeItem(
-    episode: Episode,
-    onClick: () -> Unit
-) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 6.dp)
-            .clickable { onClick() },
-        colors = CardDefaults.cardColors(
-            containerColor = Color.White.copy(alpha = 0.05f)
-        ),
-        shape = RoundedCornerShape(12.dp)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .background(brush = GoldGradient, shape = RoundedCornerShape(50)),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "${episode.number}",
-                    color = Color.Black,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp
-                )
-            }
-
-            Spacer(modifier = Modifier.width(14.dp))
-
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = episode.title ?: "Серия ${episode.number}",
-                    color = Color.White,
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "Серия ${episode.number}",
-                    color = Color.White.copy(alpha = 0.5f),
-                    style = MaterialTheme.typography.bodySmall
-                )
-            }
-
-            Icon(
-                imageVector = Icons.Default.PlayCircle,
-                contentDescription = "Играть",
-                tint = Gold,
-                modifier = Modifier.size(32.dp)
-            )
-        }
     }
 }

@@ -15,6 +15,14 @@
       },
       "oauth_client": [
         {
+          "client_id": "887925848247-c7eu157sn0t64bm6av5amsj4jek12smi.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.gad57.anihub",
+            "certificate_hash": "5d41b3dc21e53c0c52cd0f9a541881612f462dfb"
+          }
+        },
+        {
           "client_id": "887925848247-nc16gsfl905va8ktssp8dn9r9re2rimg.apps.googleusercontent.com",
           "client_type": 1,
           "android_info": {

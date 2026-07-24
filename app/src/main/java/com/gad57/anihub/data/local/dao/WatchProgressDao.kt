@@ -7,37 +7,42 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface WatchProgressDao {
 
-    /**
-     * Возвращает все прогрессы, отсортированные по дате обновления (новые сверху).
-     * Flow автоматически обновляет UI при изменениях.
-     */
     @Query("SELECT * FROM watch_progress ORDER BY updatedAt DESC")
     fun getAllProgress(): Flow<List<WatchProgress>>
 
-    /**
-     * Получает прогресс для конкретного аниме
-     */
     @Query("SELECT * FROM watch_progress WHERE animeId = :animeId LIMIT 1")
     suspend fun getProgressForAnime(animeId: String): WatchProgress?
 
-    /**
-     * Сохраняет или обновляет прогресс (UPSERT)
-     */
     @Upsert
     suspend fun upsertProgress(progress: WatchProgress)
 
-    /**
-     * Удаляет прогресс для конкретного аниме
-     */
     @Query("DELETE FROM watch_progress WHERE animeId = :animeId")
     suspend fun deleteProgress(animeId: String)
 
-    /**
-     * Удаляет все прогрессы (для сброса)
-     */
     @Query("DELETE FROM watch_progress")
     suspend fun deleteAll()
 
     @Query("SELECT * FROM watch_progress ORDER BY updatedAt DESC")
     suspend fun getAllWatchProgress(): List<WatchProgress>
+
+    @Query("SELECT COUNT(*) FROM watch_progress")
+    suspend fun getWatchedAnimeCount(): Int
+
+    @Query("SELECT SUM(episodeIndex + 1) FROM watch_progress")
+    suspend fun getTotalWatchedEpisodes(): Long?
+
+    @Query("SELECT SUM(position) FROM watch_progress")
+    suspend fun getTotalWatchedMs(): Long?
+
+    @Query("SELECT * FROM watch_progress ORDER BY updatedAt DESC LIMIT :limit")
+    fun getRecent(limit: Int = 20): Flow<List<WatchProgress>>
+
+    @Query("SELECT * FROM watch_progress WHERE animeId = :animeId LIMIT 1")
+    fun getByAnimeId(animeId: String): Flow<WatchProgress?>
+
+    /**
+     * Синхронное получение записи (для проверки в savePlayerStateNow).
+     */
+    @Query("SELECT * FROM watch_progress WHERE animeId = :animeId LIMIT 1")
+    fun getByAnimeIdSync(animeId: String): WatchProgress?
 }
