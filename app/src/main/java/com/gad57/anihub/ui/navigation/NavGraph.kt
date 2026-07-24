@@ -34,6 +34,11 @@ import com.gad57.anihub.ui.player.PlayerScreen
 import com.gad57.anihub.ui.player.PlayerViewModel
 import com.gad57.anihub.ui.profile.ProfileScreen
 import java.net.URLEncoder
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
+import com.gad57.anihub.data.repository.SavedAnimeRepository
+import kotlinx.coroutines.launch
 
 @Composable
 fun NavGraph() {
@@ -79,24 +84,20 @@ fun NavGraph() {
                     ),
                     selectedRoute = selectedTab,
                     onItemSelected = { item ->
-                        Log.d("NavGraph", "🎯 Клик по табу: ${item.route}, current=$currentRoute, selectedTab=$selectedTab")
+                        Log.d("NavGraph", "🎯 Клик по табу: ${item.route}, current=$currentRoute")
 
-                        val isCurrentTab = item.route == selectedTab
+                        // Сброс поиска при повторном клике на "Главная"
+                        if (item.route == "search" && currentRoute == "search") {
+                            navController.currentBackStackEntry
+                                ?.savedStateHandle
+                                ?.set("reset_search", System.currentTimeMillis())
+                        }
 
-                        if (isCurrentTab) {
-                            Log.d("NavGraph", "↩️ Возврат на корень таба: ${item.route}")
+                        // Пытаемся вернуться на корень выбранного таба
+                        val popped = navController.popBackStack(item.route, inclusive = false)
 
-                            // ✅ ИСПРАВЛЕНИЕ: если мы на "search" (включая поиск) — сбрасываем поиск
-                            if (item.route == "search" && currentRoute == "search") {
-                                Log.d("NavGraph", "🔍 Сбрасываем поиск через SavedStateHandle")
-                                navController.currentBackStackEntry
-                                    ?.savedStateHandle
-                                    ?.set("reset_search", System.currentTimeMillis())
-                            }
-
-                            navController.popBackStack(item.route, inclusive = false)
-                        } else {
-                            Log.d("NavGraph", "➡️ Переход на другой таб: ${item.route}")
+                        if (!popped) {
+                            // Таб не найден в стеке — navigate на него
                             navController.navigate(item.route) {
                                 popUpTo(navController.graph.findStartDestination().id) {
                                     saveState = true
@@ -141,10 +142,14 @@ fun NavGraph() {
                                     "серия ${progress.episodeIndex}, " +
                                     "позиция ${progress.position}ms"
                         )
-                        playerViewModel.applyResumePosition(
+
+                        playerViewModel.prepareContinueWatching(
+                            animeId = progress.animeId,
+                            title = progress.animeTitle,
                             position = progress.position,
                             episodeIndex = progress.episodeIndex
                         )
+
                         navController.navigate("player/${progress.animeId}/${progress.episodeIndex}")
                     },
                     onGenreClick = { genreId, genreName ->
@@ -156,7 +161,22 @@ fun NavGraph() {
             }
 
             composable("profile") {
-                ProfileScreen()
+                ProfileScreen(
+                    onContinueWatching = { progress ->
+                        playerViewModel.prepareContinueWatching(
+                            animeId = progress.animeId,
+                            title = progress.animeTitle,
+                            position = progress.position,
+                            episodeIndex = progress.episodeIndex
+                        )
+
+                        navController.navigate("player/${progress.animeId}/${progress.episodeIndex}")
+                    },
+                    onSavedAnimeClick = { animeId, _ ->
+                        Log.d("NavGraph", "💛 Клик по сохранённому: $animeId")
+                        navController.navigate("episodes/$animeId")
+                    }
+                )
             }
 
             composable(
@@ -164,6 +184,10 @@ fun NavGraph() {
                 arguments = listOf(navArgument("animeId") { type = NavType.StringType })
             ) { backStackEntry ->
                 val animeId = backStackEntry.arguments?.getString("animeId") ?: ""
+
+                val savedRepository = remember { SavedAnimeRepository(context) }
+                val savedIds by savedRepository.savedIds.collectAsState(initial = emptySet())
+                val scope = rememberCoroutineScope()
 
                 EpisodesScreen(
                     animeId = animeId,
@@ -173,6 +197,15 @@ fun NavGraph() {
                     onEpisodeClick = { index ->
                         playerViewModel.applyResumePosition(position = 0L, episodeIndex = index)
                         navController.navigate("player/$animeId/$index")
+                    },
+                    isSaved = savedIds.contains(animeId),
+                    onToggleFavorite = {
+                        scope.launch {
+                            savedRepository.toggleSave(
+                                animeId = animeId,
+                                fallbackTitle = playerViewModel.animeTitle.ifBlank { "Аниме" }
+                            )
+                        }
                     }
                 )
             }

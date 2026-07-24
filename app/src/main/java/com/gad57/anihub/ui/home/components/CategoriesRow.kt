@@ -36,7 +36,6 @@ private const val TAG = "CategoriesRow"
 fun CategoriesRow(
     onGenreClick: (Int, String) -> Unit
 ) {
-    Log.d(TAG, "🎬 CategoriesRow отрисовывается")
 
     var genres by remember { mutableStateOf<List<Genre>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }

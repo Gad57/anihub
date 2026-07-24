@@ -1,6 +1,5 @@
 package com.gad57.anihub.ui.feed
 
-import android.content.Context
 import android.util.Log
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -23,19 +22,26 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
-import androidx.compose.runtime.DisposableEffect
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.gad57.anihub.data.cache.PlayerPool
+import com.gad57.anihub.data.remote.parser.AnimeParser
+import com.gad57.anihub.data.repository.SavedAnimeRepository
 import com.google.gson.Gson
 import com.google.gson.annotations.SerializedName
-import okhttp3.*
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Request
+import okhttp3.Response
+import java.io.IOException
 import kotlin.coroutines.resume
 
 // Цветовая палитра
@@ -45,46 +51,68 @@ private val GoldGradient = Brush.horizontalGradient(
 )
 private val BlackTransparent = Color.Black.copy(alpha = 0.7f)
 
+private val gson = Gson()
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FeedScreen(onAnimeClick: (String) -> Unit) {
+
+    val context = LocalContext.current
+    val savedRepository = remember { SavedAnimeRepository(context) }
+    val savedIds by savedRepository.savedIds.collectAsState(initial = emptySet())
+    val scope = rememberCoroutineScope()
+
     var feedItems by remember { mutableStateOf<List<FeedItem>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
     val pagerState = rememberPagerState { feedItems.size }
 
+    // ==========================================
+    // ЗАГРУЗКА ЛЕНТЫ
+    // ==========================================
+
     LaunchedEffect(Unit) {
-        Log.d("FeedScreen", "🚀 Запрос к серверу...")
-        val client = OkHttpClient()
+        Log.d("FeedScreen", "📡 Запрос к серверу...")
+
         val request = Request.Builder()
-            .url("http://192.168.1.3:8000/feed")
+            .url("${AnimeParser.BASE_URL}/feed")
             .build()
 
         val result = suspendCancellableCoroutine { continuation ->
-            Thread {
-                try {
-                    val response = client.newCall(request).execute()
-                    val json = response.body?.string()
-                    continuation.resume(json)
-                } catch (e: Exception) {
-                    continuation.resume(null)
+            val call = AnimeParser.client.newCall(request)
+            continuation.invokeOnCancellation { call.cancel() }
+
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    Log.e("FeedScreen", "❌ Сетевая ошибка: ${e.message}")
+                    if (continuation.isActive) continuation.resume(null)
                 }
-            }.start()
+
+                override fun onResponse(call: Call, response: Response) {
+                    try {
+                        val json = response.body?.string()
+                        if (continuation.isActive) continuation.resume(json)
+                    } catch (e: Exception) {
+                        if (continuation.isActive) continuation.resume(null)
+                    }
+                }
+            })
         }
 
         if (result != null) {
-            Log.d("FeedScreen", "📦 Получен JSON: ${result.length} симв")
             try {
-                val items = Gson().fromJson(result, Array<FeedItem>::class.java).toList()
+                val items = gson.fromJson(result, Array<FeedItem>::class.java).toList()
                 feedItems = items
                 Log.d("FeedScreen", "✅ Загружено ${items.size} видео")
             } catch (e: Exception) {
                 Log.d("FeedScreen", "❌ Ошибка парсинга: ${e.message}")
             }
-        } else {
-            Log.d("FeedScreen", "❌ Ошибка загрузки ленты: null")
         }
         isLoading = false
     }
+
+    // ==========================================
+    // ОСВОБОЖДЕНИЕ ПУЛА ПЛЕЕРОВ + КЭША ПРИ ВЫХОДЕ
+    // ==========================================
 
     Box(modifier = Modifier.fillMaxSize()) {
         when {
@@ -98,18 +126,30 @@ fun FeedScreen(onAnimeClick: (String) -> Unit) {
                 VerticalPager(
                     state = pagerState,
                     modifier = Modifier.fillMaxSize(),
-                    beyondViewportPageCount = 1  // ✅ Грузим только 1 страницу вперёд/назад
+                    beyondViewportPageCount = 2
                 ) { page ->
                     val item = feedItems[page]
                     val isActive = page == pagerState.currentPage
-                    val isNearby = kotlin.math.abs(page - pagerState.currentPage) <= 1
+                    val isNearby = kotlin.math.abs(page - pagerState.currentPage) <= 2
 
                     FeedVideoPlayer(
                         videoUrl = if (isNearby) item.videoUrl else null,
                         title = item.title,
                         animeId = item.animeId,
                         onAnimeClick = onAnimeClick,
-                        isVisible = isActive
+                        isVisible = isActive,
+                        isSaved = item.animeId != null && savedIds.contains(item.animeId),
+                        onToggleSave = {
+                            val id = item.animeId
+                            if (id != null) {
+                                scope.launch {
+                                    savedRepository.toggleSave(
+                                        animeId = id,
+                                        fallbackTitle = item.title
+                                    )
+                                }
+                            }
+                        }
                     )
                 }
             }
@@ -130,34 +170,51 @@ fun FeedVideoPlayer(
     title: String,
     animeId: String?,
     onAnimeClick: (String) -> Unit,
-    isVisible: Boolean
+    isVisible: Boolean,
+    isSaved: Boolean,
+    onToggleSave: () -> Unit
 ) {
-    // ✅ Если videoUrl null — чёрный фон (для далёких страниц)
     if (videoUrl.isNullOrEmpty()) {
         Box(
             modifier = Modifier.fillMaxSize().background(Color.Black),
             contentAlignment = Alignment.Center
-        ) {}  // ✅ Добавили пустые фигурные скобки
+        ) {}
         return
     }
 
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var isPlaying by remember { mutableStateOf(true) }
-
-    // ✅ Прогресс видео
     var currentPosition by remember { mutableStateOf(0L) }
     var duration by remember { mutableStateOf(0L) }
+    var isBuffering by remember { mutableStateOf(true) }
 
-    // ✅ Простой ExoPlayer без кастомного loadControl
+    // ==========================================
+    // ✅ БЕРЁМ ПЛЕЕР ИЗ ПУЛА + ОГРАНИЧЕНИЕ ГРОМКОСТИ
+    // ==========================================
+
     val exoPlayer = remember {
-        ExoPlayer.Builder(context).build().apply {
+        PlayerPool.acquire(context).apply {
             val mediaItem = MediaItem.fromUri(videoUrl)
             setMediaItem(mediaItem)
             prepare()
             playWhenReady = true
-            repeatMode = Player.REPEAT_MODE_ONE
+            volume = 0.7f  // ✅ 70% — громкие тише, тихие почти не меняются
         }
+    }
+
+    // ==========================================
+    // ОТСЛЕЖИВАНИЕ БУФЕРИЗАЦИИ
+    // ==========================================
+
+    DisposableEffect(exoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                isBuffering = playbackState == Player.STATE_BUFFERING
+            }
+        }
+        exoPlayer.addListener(listener)
+        onDispose { exoPlayer.removeListener(listener) }
     }
 
     // Обновление прогресса
@@ -188,8 +245,7 @@ fun FeedVideoPlayer(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            exoPlayer.stop()
-            exoPlayer.release()
+            PlayerPool.release(exoPlayer)
         }
     }
 
@@ -202,10 +258,6 @@ fun FeedVideoPlayer(
             isPlaying = true
         }
     }
-
-    val prefs = context.getSharedPreferences("saved_anime", Context.MODE_PRIVATE)
-    val savedSet = prefs.getStringSet("anime_ids", mutableSetOf())
-    val isSaved = savedSet?.contains(animeId) == true
 
     Box(
         modifier = Modifier
@@ -231,7 +283,21 @@ fun FeedVideoPlayer(
             modifier = Modifier.fillMaxSize()
         )
 
-        // ✅ Прогресс-бар сверху (тонкая золотая полоска)
+        // ==========================================
+        // ИНДИКАТОР БУФЕРИЗАЦИИ
+        // ==========================================
+
+        if (isBuffering) {
+            CircularProgressIndicator(
+                modifier = Modifier
+                    .size(48.dp)
+                    .align(Alignment.Center),
+                color = Gold,
+                strokeWidth = 3.dp
+            )
+        }
+
+        // Прогресс-бар сверху
         if (duration > 0L) {
             Box(
                 modifier = Modifier
@@ -251,8 +317,8 @@ fun FeedVideoPlayer(
             }
         }
 
-        // ✅ Индикатор паузы (большая Play по центру)
-        if (!isPlaying) {
+        // Индикатор паузы
+        if (!isPlaying && !isBuffering) {
             Box(
                 modifier = Modifier
                     .size(80.dp)
@@ -272,7 +338,7 @@ fun FeedVideoPlayer(
             }
         }
 
-        // ✅ Нижняя панель с кнопками (без названия)
+        // Нижняя панель с кнопками
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -331,20 +397,9 @@ fun FeedVideoPlayer(
                     }
                 }
 
-                // Кнопка "Хочу"
+                // Кнопка "Хочу" / "В моём"
                 Button(
-                    onClick = {
-                        val prefs = context.getSharedPreferences("saved_anime", Context.MODE_PRIVATE)
-                        val currentSet = prefs.getStringSet("anime_ids", mutableSetOf())?.toMutableSet() ?: mutableSetOf()
-                        if (animeId != null) {
-                            if (currentSet.contains(animeId)) {
-                                currentSet.remove(animeId)
-                            } else {
-                                currentSet.add(animeId)
-                            }
-                            prefs.edit().putStringSet("anime_ids", currentSet).apply()
-                        }
-                    },
+                    onClick = { onToggleSave() },
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight(),
@@ -381,6 +436,7 @@ fun FeedVideoPlayer(
     }
 }
 
+@Immutable
 data class FeedItem(
     val id: String,
     @SerializedName("video_url") val videoUrl: String,

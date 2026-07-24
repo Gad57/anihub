@@ -45,7 +45,7 @@ import com.gad57.anihub.ui.home.components.CategoriesRow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-
+import com.gad57.anihub.data.local.DiskCache
 private val Gold = Color(0xFFFFD700)
 private val DarkBackground = Color(0xFF0A0A0A)
 private const val TAG = "HomeScreen"
@@ -54,7 +54,7 @@ private val SEARCH_BAR_HEIGHT = 80.dp
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
-    resetSearchTrigger: androidx.lifecycle.LiveData<Long>? = null,  // ✅ Новый параметр
+    resetSearchTrigger: androidx.lifecycle.LiveData<Long>? = null,
     onAnimeClick: (String, String) -> Unit = { _, _ -> },
     onContinueWatching: (WatchProgress) -> Unit = {},
     onGenreClick: (Int, String) -> Unit = { _, _ -> }
@@ -62,7 +62,9 @@ fun HomeScreen(
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
+
     var resetTriggerValue by remember { mutableStateOf<Long?>(null) }
+
     // Наблюдаем за триггером сброса
     androidx.compose.runtime.DisposableEffect(resetSearchTrigger) {
         val observer = androidx.lifecycle.Observer<Long> { timestamp ->
@@ -74,17 +76,22 @@ fun HomeScreen(
         }
     }
 
-    // ✅ Мгновенная загрузка из кэша HomeCache
+    // ==========================================
+    // СОСТОЯНИЯ
+    // ==========================================
+
     var heroAnime by remember { mutableStateOf(HomeCache.heroAnime ?: emptyList()) }
     var collections by remember { mutableStateOf(HomeCache.collections ?: emptyList()) }
     var popularAnime by remember { mutableStateOf(HomeCache.popularAnime ?: emptyList()) }
     var watchProgress by remember { mutableStateOf<List<WatchProgress>>(emptyList()) }
 
-    // ✅ Лоадеры только если кэш устарел
+    // ✅ Кураторские топы (с сервера)
+    var curatedTops by remember { mutableStateOf<List<Collection>>(emptyList()) }
+    var isLoadingCurated by remember { mutableStateOf(true) }
+
     var isLoadingHero by remember { mutableStateOf(!HomeCache.isFresh()) }
     var isLoadingCollections by remember { mutableStateOf(!HomeCache.isFresh()) }
     var isLoadingPopular by remember { mutableStateOf(!HomeCache.isFresh()) }
-
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     var searchQuery by remember { mutableStateOf("") }
@@ -92,7 +99,10 @@ fun HomeScreen(
     var isSearching by remember { mutableStateOf(false) }
     var hasSearched by remember { mutableStateOf(false) }
 
-    // ✅ СБРОС ПОИСКА когда кликнули на таб "Главная"
+    // ==========================================
+    // СБРОС ПОИСКА
+    // ==========================================
+
     LaunchedEffect(resetTriggerValue) {
         if (resetTriggerValue != null) {
             Log.d(TAG, "🔄 Сбрасываем поиск по триггеру")
@@ -105,17 +115,58 @@ fun HomeScreen(
         }
     }
 
-    // ✅ Прогрессивная загрузка с кэшированием
+    // ==========================================
+    // ЗАГРУЗКА ДАННЫХ
+    // ==========================================
+
     LaunchedEffect(Unit) {
-        Log.d(TAG, "🚀 Загрузка данных для HomeScreen...")
+        Log.d(TAG, "📡 Загрузка данных для HomeScreen...")
+        Log.d(TAG, "🔍 DEBUG: isLoadingHero=$isLoadingHero, heroAnime=${heroAnime.size}")
+        Log.d(TAG, "🔍 DEBUG: isLoadingPopular=$isLoadingPopular, popularAnime=${popularAnime.size}")
+        Log.d(TAG, "🔍 DEBUG: isLoadingCurated=$isLoadingCurated, curatedTops=${curatedTops.size}")
+        Log.d(TAG, "🔍 DEBUG: isLoadingCollections=$isLoadingCollections, collections=${collections.size}")
         val parser = AnimeParser()
 
-        val useCache = HomeCache.isFresh()
-        if (useCache) {
-            Log.d(TAG, "✅ Используется свежий кэш из HomeCache")
+        // ==========================================
+        // 1. МГНОВЕННО показать из кэша (L1 RAM → L2 Disk)
+        // ==========================================
+
+        // L1: RAM-кэш (HomeCache)
+        if (HomeCache.isFresh()) {
+            Log.d(TAG, "✅ L1 RAM кэш свежий")
         } else {
-            Log.d(TAG, "📡 Кэш устарел или пустой, загружаем с сервера")
+            // L2: Disk-кэш (Room) — даже если устарел!
+            Log.d(TAG, "🔄 L1 устарел, пробуем L2 Disk...")
+
+            val diskHero = DiskCache.getList<Anime>(context, "hero", DiskCache.TTL_HERO)
+            val diskCollections = DiskCache.getList<Collection>(context, "collections", DiskCache.TTL_COLLECTIONS)
+            val diskPopular = DiskCache.getList<Anime>(context, "popular", DiskCache.TTL_POPULAR)
+            val diskCurated = DiskCache.getList<Collection>(context, "curated_tops", DiskCache.TTL_CURATED_TOPS)
+
+            if (diskHero != null) {
+                heroAnime = diskHero
+                isLoadingHero = false
+                diskHero.forEach { PosterCache.put(it.id, it.posterUrl) }
+            }
+            if (diskCollections != null) {
+                collections = diskCollections
+                isLoadingCollections = false
+                diskCollections.flatMap { it.animeList }.forEach { PosterCache.put(it.id, it.posterUrl) }
+            }
+            if (diskPopular != null) {
+                popularAnime = diskPopular
+                isLoadingPopular = false
+                diskPopular.forEach { PosterCache.put(it.id, it.posterUrl) }
+            }
+            if (diskCurated != null) {
+                curatedTops = diskCurated
+                isLoadingCurated = false
+            }
         }
+
+        // ==========================================
+        // 2. В ФОНЕ загрузить свежие данные с сервера (L3)
+        // ==========================================
 
         val heroJob = launch {
             try {
@@ -123,6 +174,11 @@ fun HomeScreen(
                 heroAnime = freshHero
                 freshHero.forEach { PosterCache.put(it.id, it.posterUrl) }
                 isLoadingHero = false
+
+                // Сохраняем в L1 (RAM) и L2 (Disk)
+                HomeCache.update(freshHero, collections, popularAnime)
+                DiskCache.put(context, "hero", freshHero)
+
                 Log.d(TAG, "✅ HERO загружено: ${freshHero.size}")
             } catch (e: Exception) {
                 Log.e(TAG, "❌ Ошибка HERO: ${e.message}")
@@ -136,6 +192,9 @@ fun HomeScreen(
                 collections = freshCollections
                 freshCollections.flatMap { it.animeList }.forEach { PosterCache.put(it.id, it.posterUrl) }
                 isLoadingCollections = false
+
+                DiskCache.put(context, "collections", freshCollections)
+
                 Log.d(TAG, "✅ Коллекции загружены: ${freshCollections.size}")
             } catch (e: Exception) {
                 Log.e(TAG, "❌ Ошибка коллекций: ${e.message}")
@@ -149,6 +208,9 @@ fun HomeScreen(
                 popularAnime = freshPopular
                 freshPopular.forEach { PosterCache.put(it.id, it.posterUrl) }
                 isLoadingPopular = false
+
+                DiskCache.put(context, "popular", freshPopular)
+
                 Log.d(TAG, "✅ Популярное загружено: ${freshPopular.size}")
             } catch (e: Exception) {
                 Log.e(TAG, "❌ Ошибка популярного: ${e.message}")
@@ -156,13 +218,30 @@ fun HomeScreen(
             }
         }
 
+        val curatedJob = launch {
+            try {
+                val tops = parser.fetchCuratedTops()
+                curatedTops = tops
+                isLoadingCurated = false
+
+                DiskCache.put(context, "curated_tops", tops)
+
+                Log.d(TAG, "✅ Топы загружены: ${tops.size}")
+            } catch (e: Exception) {
+                Log.e(TAG, "❌ Ошибка топов: ${e.message}")
+                isLoadingCurated = false
+            }
+        }
+
         heroJob.join()
         collectionsJob.join()
         popularJob.join()
+        curatedJob.join()
 
+        // Обновляем RAM-кэш
         HomeCache.update(heroAnime, collections, popularAnime)
-        Log.d(TAG, "💾 Кэш HomeCache обновлён")
 
+        // Загрузка прогресса просмотра
         try {
             val db = AppDatabase.getInstance(context)
             watchProgress = db.watchProgressDao().getAllProgress().first()
@@ -170,9 +249,15 @@ fun HomeScreen(
         } catch (e: Exception) {
             Log.e(TAG, "❌ Ошибка прогресса: ${e.message}")
         }
+
+        // Очистка устаревших записей disk-кэша
+        DiskCache.cleanup(context)
     }
 
-    // ✅ Автопоиск с debounce 300ms
+    // ==========================================
+    // АВТОПОИСК + ПОИСК ПО ID
+    // ==========================================
+
     LaunchedEffect(searchQuery) {
         if (searchQuery.isBlank()) {
             searchResults = emptyList()
@@ -180,16 +265,40 @@ fun HomeScreen(
             isSearching = false
             return@LaunchedEffect
         }
-
         delay(300)
-
         isSearching = true
         hasSearched = true
         Log.d(TAG, "🔍 Поиск: '$searchQuery'")
-
         try {
             val parser = AnimeParser()
-            searchResults = parser.searchAnime(searchQuery)
+
+            // 1. Обычный поиск по названию
+            val results = parser.searchAnime(searchQuery).toMutableList()
+
+            // 2. Если запрос — число, дополнительно ищем по ID
+            val trimmed = searchQuery.trim()
+            if (trimmed.isNotEmpty() && trimmed.all { it.isDigit() }) {
+                try {
+                    val details = parser.fetchAnimeDetails(trimmed)
+                    if (details != null) {
+                        val animeById = Anime(
+                            id = details.id,
+                            title = details.title,
+                            posterUrl = details.posterUrl
+                        )
+                        // Добавляем в начало, если ещё нет в результатах
+                        if (results.none { it.id == animeById.id }) {
+                            results.add(0, animeById)
+                            PosterCache.put(animeById.id, animeById.posterUrl)
+                            Log.d(TAG, "🔢 Найдено по ID: ${details.title}")
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.d(TAG, "🔢 По ID не найдено: $trimmed")
+                }
+            }
+
+            searchResults = results
             Log.d(TAG, "✅ Найдено: ${searchResults.size} аниме")
         } catch (e: Exception) {
             Log.e(TAG, "❌ Ошибка поиска: ${e.message}")
@@ -198,6 +307,10 @@ fun HomeScreen(
             isSearching = false
         }
     }
+
+    // ==========================================
+    // ЭКРАН ОШИБКИ
+    // ==========================================
 
     if (errorMessage != null) {
         Box(
@@ -214,6 +327,10 @@ fun HomeScreen(
         }
         return
     }
+
+    // ==========================================
+    // ОСНОВНОЙ ЭКРАН
+    // ==========================================
 
     Box(
         modifier = Modifier
@@ -233,7 +350,10 @@ fun HomeScreen(
             contentPadding = PaddingValues(top = SEARCH_BAR_HEIGHT)
         ) {
             if (searchQuery.isNotBlank()) {
+                // ==========================================
                 // РЕЖИМ ПОИСКА
+                // ==========================================
+
                 if (isSearching) {
                     item {
                         Box(modifier = Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
@@ -250,7 +370,7 @@ fun HomeScreen(
                             Spacer(modifier = Modifier.height(16.dp))
                             Text("Ничего не нашлось", color = Color.White, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                             Spacer(modifier = Modifier.height(8.dp))
-                            Text("Попробуйте изменить запрос", color = Color.White.copy(alpha = 0.6f))
+                            Text("Попробуйте изменить запрос или введите ID аниме", color = Color.White.copy(alpha = 0.6f))
                         }
                     }
                 } else {
@@ -258,16 +378,18 @@ fun HomeScreen(
                         SearchResultCard(
                             anime = anime,
                             onClick = {
-                                Log.d(TAG, "🖱️ Клик: ${anime.title}")
+                                Log.d(TAG, "👆 Клик: ${anime.title}")
                                 onAnimeClick(anime.id, anime.title)
                             }
                         )
                     }
                 }
             } else {
+                // ==========================================
                 // ОБЫЧНЫЙ РЕЖИМ
+                // ==========================================
 
-                // HERO-баннер
+                // 1. HERO-баннер
                 if (isLoadingHero) {
                     item {
                         Box(
@@ -283,7 +405,7 @@ fun HomeScreen(
                     }
                 }
 
-                // Продолжить просмотр
+                // 2. Продолжить просмотр
                 if (watchProgress.isNotEmpty()) {
                     item { SectionHeader(title = "Продолжить просмотр") }
                     item {
@@ -297,7 +419,7 @@ fun HomeScreen(
                     }
                 }
 
-                // Последние обновления
+                // 3. Последние обновления
                 if (isLoadingPopular) {
                     item { SectionHeader(title = "Последние обновления") }
                     item {
@@ -313,7 +435,7 @@ fun HomeScreen(
                     item { AnimeRow(animeList = popularAnime, onAnimeClick = onAnimeClick) }
                 }
 
-                // ✅ НОВАЯ СЕКЦИЯ: Категории (жанры с сервера)
+                // 4. Категории (жанры)
                 item {
                     CategoriesRow(
                         onGenreClick = { genreId, genreName ->
@@ -322,7 +444,36 @@ fun HomeScreen(
                     )
                 }
 
-                // Кастомные подборки
+                // ==========================================
+                // 5. КУРАТОРСКИЕ ТОПЫ (с сервера)
+                // ==========================================
+
+                if (isLoadingCurated) {
+                    item {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().padding(32.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                CircularProgressIndicator(color = Gold)
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text("Загрузка подборок...", color = Color.White.copy(alpha = 0.6f))
+                            }
+                        }
+                    }
+                } else {
+                    curatedTops.forEach { top ->
+                        if (top.animeList.isNotEmpty()) {
+                            item { SectionHeader(title = top.title) }
+                            item { AnimeRow(animeList = top.animeList, onAnimeClick = onAnimeClick) }
+                        }
+                    }
+                }
+
+                // ==========================================
+                // 6. КАСТОМНЫЕ ПОДБОРКИ (с сервера)
+                // ==========================================
+
                 if (isLoadingCollections) {
                     item {
                         Box(
@@ -347,7 +498,10 @@ fun HomeScreen(
             }
         }
 
-        // 🔍 SearchBar поверх всего
+        // ==========================================
+        // SEARCHBAR
+        // ==========================================
+
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -371,6 +525,7 @@ fun HomeScreen(
 @Composable
 private fun HeroBanner(animeList: List<Anime>, onAnimeClick: (String, String) -> Unit) {
     val pagerState = rememberPagerState(pageCount = { animeList.size })
+
     LaunchedEffect(pagerState) {
         while (true) {
             delay(5000)
@@ -378,10 +533,12 @@ private fun HeroBanner(animeList: List<Anime>, onAnimeClick: (String, String) ->
             pagerState.animateScrollToPage(nextPage)
         }
     }
+
     Column {
         Box(modifier = Modifier.fillMaxWidth().height(280.dp)) {
             HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize()) { page ->
                 val anime = animeList[page]
+
                 Box(modifier = Modifier.fillMaxSize().clickable { onAnimeClick(anime.id, anime.title) }) {
                     AsyncImage(
                         model = ImageRequest.Builder(LocalContext.current)
@@ -391,7 +548,9 @@ private fun HeroBanner(animeList: List<Anime>, onAnimeClick: (String, String) ->
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
                     )
+
                     Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.7f)))
+
                     Row(modifier = Modifier.fillMaxSize().padding(20.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                         AsyncImage(
                             model = ImageRequest.Builder(LocalContext.current)
@@ -401,14 +560,33 @@ private fun HeroBanner(animeList: List<Anime>, onAnimeClick: (String, String) ->
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.width(120.dp).fillMaxHeight().clip(RoundedCornerShape(12.dp))
                         )
+
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.SpaceBetween) {
                             Column {
-                                Text(anime.title, color = Color.White, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    anime.title,
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                                 Spacer(modifier = Modifier.height(8.dp))
-                                Text("2024 • Сёнэн, Экшен", color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.bodySmall)
+                                Text(
+                                    "2024 • Сёнэн, Экшен",
+                                    color = Color.White.copy(alpha = 0.7f),
+                                    style = MaterialTheme.typography.bodySmall
+                                )
                                 Spacer(modifier = Modifier.height(8.dp))
-                                Text("Захватывающая история о приключениях и дружбе.", color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.bodyMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    "Захватывающая история о приключениях и дружбе.",
+                                    color = Color.White.copy(alpha = 0.8f),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
+
                             Button(onClick = { onAnimeClick(anime.id, anime.title) }, colors = ButtonDefaults.buttonColors(containerColor = Gold), shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
                                 Icon(Icons.Default.PlayArrow, null, tint = Color.Black)
                                 Spacer(modifier = Modifier.width(4.dp))
@@ -419,18 +597,20 @@ private fun HeroBanner(animeList: List<Anime>, onAnimeClick: (String, String) ->
                 }
             }
         }
+
         Row(modifier = Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.Center) {
             repeat(animeList.size) { index ->
                 val isSelected = pagerState.currentPage == index
                 Box(modifier = Modifier.padding(horizontal = 4.dp).size(if (isSelected) 8.dp else 6.dp).clip(CircleShape).background(if (isSelected) Gold else Color.White.copy(alpha = 0.3f)))
             }
         }
+
         Spacer(modifier = Modifier.height(16.dp))
     }
 }
 
 // ==========================================
-// 🔍 SEARCHBAR (прозрачный + затемнённое поле)
+// 🔍 SEARCHBAR
 // ==========================================
 
 @Composable
@@ -515,13 +695,13 @@ private fun SearchBar(
 }
 
 // ==========================================
-// 📺 ПРОДОЛЖИТЬ ПРОСМОТР
+// ▶️ ПРОДОЛЖИТЬ ПРОСМОТР
 // ==========================================
 
 @Composable
 private fun ContinueWatchingRow(progressList: List<WatchProgress>, onContinueWatching: (WatchProgress) -> Unit) {
     LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        items(progressList) { progress ->
+        items(progressList, key = { it.animeId }) { progress ->
             ContinueWatchingCard(progress = progress, onClick = { onContinueWatching(progress) })
         }
     }
@@ -551,13 +731,13 @@ private fun ContinueWatchingCard(progress: WatchProgress, onClick: () -> Unit) {
 }
 
 // ==========================================
-// 🎭 РЯД АНИМЕ
+// 📋 РЯД АНИМЕ
 // ==========================================
 
 @Composable
 private fun AnimeRow(animeList: List<Anime>, onAnimeClick: (String, String) -> Unit) {
     LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        items(animeList) { anime ->
+        items(animeList, key = { it.id }) { anime ->
             AnimeCard(anime = anime, onClick = { onAnimeClick(anime.id, anime.title) })
         }
     }
@@ -611,6 +791,7 @@ private fun SearchResultCard(anime: Anime, onClick: () -> Unit) {
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.width(80.dp).height(120.dp).clip(RoundedCornerShape(8.dp))
             )
+
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
                 Text(anime.title, color = Color.White, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Spacer(modifier = Modifier.height(4.dp))
@@ -621,7 +802,7 @@ private fun SearchResultCard(anime: Anime, onClick: () -> Unit) {
 }
 
 // ==========================================
-// 🏷️ ЗАГОЛОВОК СЕКЦИИ
+// 📌 ЗАГОЛОВОК СЕКЦИИ
 // ==========================================
 
 @Composable

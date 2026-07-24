@@ -2,18 +2,27 @@ package com.gad57.anihub.data.remote.parser
 
 import android.util.Log
 import com.google.gson.Gson
-
 import com.google.gson.annotations.SerializedName
-import com.google.gson.reflect.TypeToken
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Cache
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
+import java.io.File
+import java.io.IOException
 import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
+import androidx.compose.runtime.Immutable
 
 // ==========================================
-// 🌐 БАЗОВЫЕ КОНСТАНТЫ И УТИЛИТЫ
+//  БАЗОВЫЕ КОНСТАНТЫ И УТИЛИТЫ
 // ==========================================
 
 const val domain = "https://aniliberty.top"
@@ -23,15 +32,14 @@ fun getFullPosterUrl(posterUrl: String?): String {
     return if (posterUrl.startsWith("http")) posterUrl else "$domain$posterUrl"
 }
 
-// ✅ Функция для картинок жанров (делегат в getFullPosterUrl)
 fun getFullImageUrl(path: String?): String = getFullPosterUrl(path)
 
 // ==========================================
-// 🚀 КЭШ ПОСТЕРОВ
+//  КЭШ ПОСТЕРОВ (потокобезопасный!)
 // ==========================================
 
 object PosterCache {
-    private val cache = mutableMapOf<String, String>()
+    private val cache = ConcurrentHashMap<String, String>()
 
     fun put(animeId: String, posterUrl: String?) {
         if (!posterUrl.isNullOrEmpty()) {
@@ -45,30 +53,28 @@ object PosterCache {
 }
 
 // ==========================================
-// 📦 МОДЕЛИ ДАННЫХ (✅ ВСЕ В camelCase)
+//  МОДЕЛИ ДАННЫХ
 // ==========================================
 
+@Immutable
 data class Episode(
     val id: String,
     val number: Int,
     val title: String?,
     @SerializedName("video_url") val videoUrl: String?,
-    @SerializedName("video_url_480")    // ✅ ИСПРАВЛЕНО: добавлено подчёркивание
-    val videoUrl480: String?,
-
-    @SerializedName("video_url_720")    // ✅ ИСПРАВЛЕНО
-    val videoUrl720: String?,
-
-    @SerializedName("video_url_1080")   // ✅ ИСПРАВЛЕНО
-    val videoUrl1080: String?
+    @SerializedName("video_url_480") val videoUrl480: String?,
+    @SerializedName("video_url_720") val videoUrl720: String?,
+    @SerializedName("video_url_1080") val videoUrl1080: String?
 )
 
+@Immutable
 data class Anime(
     val id: String,
     val title: String,
     @SerializedName("posterUrl") val posterUrl: String?
 )
 
+@Immutable
 data class AnimeDetails(
     val id: String,
     val title: String,
@@ -83,6 +89,7 @@ data class AnimeDetails(
     @SerializedName("favoritesCount") val favoritesCount: Int
 )
 
+@Immutable
 data class Collection(
     val id: String,
     val title: String,
@@ -91,292 +98,258 @@ data class Collection(
 )
 
 // ==========================================
-// 🔧 ПАРСЕР
+//  ПАРСЕР (Singleton OkHttpClient + HTTP-кэш!)
 // ==========================================
 
 class AnimeParser {
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .build()
-    private val gson = Gson()
 
-    // ⚠️ Замените на реальный IP/домен вашего сервера
-    private val baseUrl = "http://192.168.1.3:8000"
+    companion object {
+        private var _context: android.content.Context? = null
+
+        fun init(context: android.content.Context) {
+            _context = context.applicationContext
+        }
+
+        val client: OkHttpClient by lazy {
+            val ctx = _context
+                ?: throw IllegalStateException("Вызови AnimeParser.init(context) в MainActivity!")
+
+            val cacheDir = File(ctx.cacheDir, "http_cache")
+            val cache = Cache(cacheDir, 10 * 1024 * 1024L) // 10 МБ
+
+            OkHttpClient.Builder()
+                .cache(cache)
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(15, TimeUnit.SECONDS)
+                .build()
+        }
+
+        private val gson = Gson()
+
+        const val BASE_URL = "http://83.217.192.139"
+    }
 
     // ==========================================
-    // 📺 МЕТОДЫ ДЛЯ ЭКРАНА СЕРИЙ
+    //  УНИВЕРСАЛЬНЫЙ ASYNC-ЗАПРОС
+    //  ✅ Проверка HTTP-кода
+    // ==========================================
+
+    private suspend fun fetchJson(url: String): String? {
+        return suspendCancellableCoroutine { continuation ->
+            val request = Request.Builder()
+                .url(url)
+                .build()
+
+            val call = client.newCall(request)
+            continuation.invokeOnCancellation { call.cancel() }
+
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    Log.e("AnimeParser", "❌ Сетевая ошибка: ${e.message}")
+                    if (continuation.isActive) continuation.resume(null)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    try {
+                        // ✅ Проверяем HTTP-код
+                        if (!response.isSuccessful) {
+                            Log.e("AnimeParser", "❌ HTTP ${response.code}: $url")
+                            response.close()
+                            if (continuation.isActive) continuation.resume(null)
+                            return
+                        }
+
+                        val json = response.body?.string()
+                        if (continuation.isActive) continuation.resume(json)
+                    } catch (e: Exception) {
+                        if (continuation.isActive) continuation.resume(null)
+                    }
+                }
+            })
+        }
+    }
+
+    // ==========================================
+    //  МЕТОДЫ ДЛЯ ЭКРАНА СЕРИЙ
     // ==========================================
 
     suspend fun fetchEpisodes(animeId: String): List<Episode> {
-        return suspendCancellableCoroutine { continuation ->
-            Thread {
-                try {
-                    val request = Request.Builder()
-                        .url("$baseUrl/anime/$animeId/episodes")
-                        .build()
-
-                    val response = client.newCall(request).execute()
-                    val json = response.body?.string()
-
-                    if (json != null) {
-                        val array = gson.fromJson(json, Array<Episode>::class.java)
-                        continuation.resume(array.toList())
-                    } else {
-                        continuation.resume(emptyList())
-                    }
-                } catch (e: Exception) {
-                    e.printStackTrace()
-                    continuation.resume(emptyList())
-                }
-            }.start()
+        return try {
+            val json = fetchJson("$BASE_URL/anime/$animeId/episodes")
+            if (json != null) {
+                val array = gson.fromJson(json, Array<Episode>::class.java)
+                array?.toList() ?: emptyList()
+            } else emptyList()
+        } catch (e: Exception) {
+            Log.e("AnimeParser", "❌ Ошибка fetchEpisodes: ${e.message}")
+            emptyList()
         }
     }
 
     suspend fun fetchAnimeDetails(animeId: String): AnimeDetails? {
-        return suspendCancellableCoroutine { continuation ->
-            Thread {
-                try {
-                    val request = Request.Builder()
-                        .url("$baseUrl/anime/$animeId")
-                        .build()
-
-                    val response = client.newCall(request).execute()
-                    val json = response.body?.string()
-
-                    if (json != null) {
-                        val details = gson.fromJson(json, AnimeDetails::class.java)
-                        continuation.resume(details)
-                    } else {
-                        continuation.resume(null)
-                    }
-                } catch (e: Exception) {
-                    e.printStackTrace()
-                    continuation.resume(null)
-                }
-            }.start()
+        return try {
+            val json = fetchJson("$BASE_URL/anime/$animeId")
+            if (json != null) gson.fromJson(json, AnimeDetails::class.java)
+            else null
+        } catch (e: Exception) {
+            Log.e("AnimeParser", "❌ Ошибка fetchAnimeDetails: ${e.message}")
+            null
         }
     }
 
     // ==========================================
-    // 🏠 МЕТОДЫ ДЛЯ ГЛАВНОЙ СТРАНИЦЫ
+    //  МЕТОДЫ ДЛЯ ГЛАВНОЙ СТРАНИЦЫ
     // ==========================================
 
     suspend fun fetchTrending(): List<Anime> {
-        return suspendCancellableCoroutine { continuation ->
-            Thread {
-                try {
-                    val request = Request.Builder()
-                        .url("$baseUrl/anime/popular")
-                        .build()
-
-                    val response = client.newCall(request).execute()
-                    val json = response.body?.string()
-
-                    if (json != null) {
-                        val array = gson.fromJson(json, Array<Anime>::class.java)
-                        val list = array.toList()
-                        list.forEach { PosterCache.put(it.id, it.posterUrl) }
-                        continuation.resume(list)
-                    } else {
-                        continuation.resume(emptyList())
-                    }
-                } catch (e: Exception) {
-                    e.printStackTrace()
-                    continuation.resume(emptyList())
-                }
-            }.start()
+        return try {
+            val json = fetchJson("$BASE_URL/anime/popular")
+            if (json != null) {
+                val array = gson.fromJson(json, Array<Anime>::class.java)
+                val list = array?.toList() ?: emptyList()
+                list.forEach { PosterCache.put(it.id, it.posterUrl) }
+                list
+            } else emptyList()
+        } catch (e: Exception) {
+            Log.e("AnimeParser", "❌ Ошибка fetchTrending: ${e.message}")
+            emptyList()
         }
     }
 
     suspend fun fetchPopular(): List<Anime> = fetchTrending()
 
     suspend fun searchAnime(query: String): List<Anime> {
-        return suspendCancellableCoroutine { continuation ->
-            Thread {
-                try {
-                    val encodedQuery = URLEncoder.encode(query, "UTF-8")
-                    val request = Request.Builder()
-                        .url("$baseUrl/anime/search?query=$encodedQuery")
-                        .build()
-
-                    val response = client.newCall(request).execute()
-                    val json = response.body?.string()
-
-                    if (json != null) {
-                        val array = gson.fromJson(json, Array<Anime>::class.java)
-                        val list = array.toList()
-                        list.forEach { PosterCache.put(it.id, it.posterUrl) }
-                        continuation.resume(list)
-                    } else {
-                        continuation.resume(emptyList())
-                    }
-                } catch (e: Exception) {
-                    e.printStackTrace()
-                    continuation.resume(emptyList())
-                }
-            }.start()
+        return try {
+            val encodedQuery = URLEncoder.encode(query, "UTF-8")
+            val json = fetchJson("$BASE_URL/anime/search?query=$encodedQuery")
+            if (json != null) {
+                val array = gson.fromJson(json, Array<Anime>::class.java)
+                val list = array?.toList() ?: emptyList()
+                list.forEach { PosterCache.put(it.id, it.posterUrl) }
+                list
+            } else emptyList()
+        } catch (e: Exception) {
+            Log.e("AnimeParser", "❌ Ошибка searchAnime: ${e.message}")
+            emptyList()
         }
     }
 
     // ==========================================
-    // 🎭 МЕТОДЫ ДЛЯ ЖАНРОВ (OkHttp + Gson)
+    //  МЕТОДЫ ДЛЯ ЖАНРОВ
     // ==========================================
 
-    /**
-     * Получить список всех жанров с сервера
-     */
     suspend fun fetchGenres(): List<Genre> {
-        return suspendCancellableCoroutine { continuation ->
-            Thread {
-                try {
-                    val url = "$baseUrl/anime/genres"
-                    Log.d("AnimeParser", "🎭 fetchGenres: URL = $url")
-
-                    val request = Request.Builder()
-                        .url(url)
-                        .build()
-
-                    Log.d("AnimeParser", "📡 Отправляем запрос...")
-                    val response = client.newCall(request).execute()
-                    val json = response.body?.string()
-
-                    Log.d("AnimeParser", "📥 Ответ: code=${response.code}, размер=${json?.length ?: 0}")
-
-                    if (json != null) {
-                        Log.d("AnimeParser", "📄 JSON (первые 500 симв): ${json.take(500)}")
-                    }
-
-                    if (json != null && response.isSuccessful) {
-                        val type = object : com.google.gson.reflect.TypeToken<List<Genre>>() {}.type
-                        val genres: List<Genre> = gson.fromJson(json, type) ?: emptyList()
-                        Log.d("AnimeParser", "✅ Распарсили ${genres.size} жанров")
-
-                        if (genres.isNotEmpty()) {
-                            Log.d("AnimeParser", "   Первый жанр: ${genres[0].name} (id=${genres[0].id})")
-                        }
-
-                        continuation.resume(genres)
-                    } else {
-                        Log.e("AnimeParser", "❌ Неудачный ответ: code=${response.code}")
-                        continuation.resume(emptyList())
-                    }
-                } catch (e: Exception) {
-                    Log.e("AnimeParser", "❌ Ошибка fetchGenres: ${e.message}", e)
-                    e.printStackTrace()
-                    continuation.resume(emptyList())
-                }
-            }.start()
+        return try {
+            val json = fetchJson("$BASE_URL/anime/genres")
+            if (json != null) {
+                val type = object : com.google.gson.reflect.TypeToken<List<Genre>>() {}.type
+                gson.fromJson(json, type) ?: emptyList()
+            } else emptyList()
+        } catch (e: Exception) {
+            Log.e("AnimeParser", "❌ Ошибка fetchGenres: ${e.message}")
+            emptyList()
         }
     }
-    /**
-     * Получить релизы конкретного жанра
-     */
+
     suspend fun fetchReleasesByGenre(genreId: Int, page: Int = 1, limit: Int = 40): List<Anime> {
-        return suspendCancellableCoroutine { continuation ->
-            Thread {
-                try {
-                    val url = "$baseUrl/anime/genres/$genreId/releases?page=$page&limit=$limit"
-                    val request = Request.Builder()
-                        .url(url)
-                        .build()
-
-                    Log.d("AnimeParser", "📡 Релизы жанра $genreId: $url")
-                    val response = client.newCall(request).execute()
-                    val json = response.body?.string()
-
-                    Log.d("AnimeParser", "📥 Ответ: code=${response.code}, размер=${json?.length ?: 0}")
-                    if (json != null) {
-                        Log.d("AnimeParser", "📄 JSON (первые 300): ${json.take(300)}")
-                    }
-
-                    if (json != null && response.isSuccessful) {
-                        // ✅ Парсим как обычный массив (так же как fetchTrending, searchAnime)
-                        val array = gson.fromJson(json, Array<Anime>::class.java)
-                        val list = array?.toList() ?: emptyList()
-                        Log.d("AnimeParser", "✅ Распарсили ${list.size} релизов")
-
-                        list.forEach { PosterCache.put(it.id, it.posterUrl) }
-                        continuation.resume(list)
-                    } else {
-                        Log.e("AnimeParser", "❌ Неудачный ответ: code=${response.code}")
-                        continuation.resume(emptyList())
-                    }
-                } catch (e: Exception) {
-                    Log.e("AnimeParser", "❌ Ошибка fetchReleasesByGenre: ${e.message}", e)
-                    e.printStackTrace()
-                    continuation.resume(emptyList())
-                }
-            }.start()
+        return try {
+            val json = fetchJson("$BASE_URL/anime/genres/$genreId/releases?page=$page&limit=$limit")
+            if (json != null) {
+                val array = gson.fromJson(json, Array<Anime>::class.java)
+                val list = array?.toList() ?: emptyList()
+                list.forEach { PosterCache.put(it.id, it.posterUrl) }
+                list
+            } else emptyList()
+        } catch (e: Exception) {
+            Log.e("AnimeParser", "❌ Ошибка fetchReleasesByGenre: ${e.message}")
+            emptyList()
         }
     }
 
     // ==========================================
-    // 🆕 HERO И ПОДБОРКИ
+    //  HERO, ПОДБОРКИ И ТОПЫ
     // ==========================================
 
     suspend fun fetchHero(): List<Anime> {
-        return suspendCancellableCoroutine { continuation ->
-            Thread {
-                try {
-                    val request = Request.Builder()
-                        .url("$baseUrl/anime/hero")
-                        .build()
-
-                    val response = client.newCall(request).execute()
-                    val json = response.body?.string()
-
-                    if (json != null) {
-                        val array = gson.fromJson(json, Array<Anime>::class.java)
-                        val list = array.toList()
-                        list.forEach { PosterCache.put(it.id, it.posterUrl) }
-                        continuation.resume(list)
-                    } else {
-                        continuation.resume(emptyList())
-                    }
-                } catch (e: Exception) {
-                    e.printStackTrace()
-                    continuation.resume(emptyList())
-                }
-            }.start()
+        return try {
+            val json = fetchJson("$BASE_URL/anime/hero")
+            if (json != null) {
+                val array = gson.fromJson(json, Array<Anime>::class.java)
+                val list = array?.toList() ?: emptyList()
+                list.forEach { PosterCache.put(it.id, it.posterUrl) }
+                list
+            } else emptyList()
+        } catch (e: Exception) {
+            Log.e("AnimeParser", "❌ Ошибка fetchHero: ${e.message}")
+            emptyList()
         }
     }
 
     suspend fun fetchCollections(): List<Collection> {
-        return suspendCancellableCoroutine { continuation ->
-            Thread {
-                try {
-                    val request = Request.Builder()
-                        .url("$baseUrl/anime/collections")
-                        .build()
-
-                    val response = client.newCall(request).execute()
-                    val json = response.body?.string()
-
-                    Log.d("AnimeParser", "📥 Collections response code: ${response.code}")
-                    Log.d("AnimeParser", "📥 Collections JSON (500 симв): ${json?.take(500) ?: "null"}")
-
-                    if (json != null && json.isNotBlank() && json != "[]") {
-                        val array = gson.fromJson(json, Array<Collection>::class.java)
-                        val list = array.toList()
-                        Log.d("AnimeParser", "✅ Распарсили ${list.size} подборок")
-                        list.forEach { collection ->
-                            Log.d("AnimeParser", "   📂 ${collection.title}: ${collection.animeList.size} аниме")
-                            collection.animeList.forEach { anime ->
-                                PosterCache.put(anime.id, anime.posterUrl)
-                            }
-                        }
-                        continuation.resume(list)
-                    } else {
-                        Log.d("AnimeParser", "⚠️ Пустой ответ от сервера")
-                        continuation.resume(emptyList())
+        return try {
+            val json = fetchJson("$BASE_URL/anime/collections")
+            if (json != null && json.isNotBlank() && json != "[]") {
+                val array = gson.fromJson(json, Array<Collection>::class.java)
+                val list = array?.toList() ?: emptyList()
+                list.forEach { collection ->
+                    collection.animeList.forEach { anime ->
+                        PosterCache.put(anime.id, anime.posterUrl)
                     }
-                } catch (e: Exception) {
-                    Log.e("AnimeParser", "❌ Ошибка fetchCollections: ${e.message}", e)
-                    e.printStackTrace()
-                    continuation.resume(emptyList())
                 }
-            }.start()
+                list
+            } else emptyList()
+        } catch (e: Exception) {
+            Log.e("AnimeParser", "❌ Ошибка fetchCollections: ${e.message}")
+            emptyList()
+        }
+    }
+
+    suspend fun fetchCuratedTops(): List<Collection> {
+        return try {
+            val json = fetchJson("$BASE_URL/anime/curated-tops")
+            if (json != null && json.isNotBlank() && json != "[]") {
+                val array = gson.fromJson(json, Array<Collection>::class.java)
+                val list = array?.toList() ?: emptyList()
+                list.forEach { collection ->
+                    collection.animeList.forEach { anime ->
+                        PosterCache.put(anime.id, anime.posterUrl)
+                    }
+                }
+                list
+            } else emptyList()
+        } catch (e: Exception) {
+            Log.e("AnimeParser", "❌ Ошибка fetchCuratedTops: ${e.message}")
+            emptyList()
+        }
+    }
+
+    // ==========================================
+    //  ✅ ПАРАЛЛЕЛЬНАЯ ЗАГРУЗКА ПО ID
+    //  Было: последовательно (5 ID = 5 запросов подряд)
+    //  Стало: параллельно (5 запросов одновременно)
+    // ==========================================
+
+    suspend fun fetchAnimeByIds(ids: List<String>): List<Anime> {
+        return coroutineScope {
+            ids.map { id ->
+                async {
+                    try {
+                        val details = fetchAnimeDetails(id)
+                        if (details != null) {
+                            val anime = Anime(
+                                id = details.id,
+                                title = details.title,
+                                posterUrl = details.posterUrl
+                            )
+                            PosterCache.put(anime.id, anime.posterUrl)
+                            anime
+                        } else null
+                    } catch (e: Exception) {
+                        Log.e("AnimeParser", "❌ Не удалось загрузить ID=$id: ${e.message}")
+                        null
+                    }
+                }
+            }.awaitAll().filterNotNull()
         }
     }
 }

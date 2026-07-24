@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -32,6 +33,7 @@ import com.gad57.anihub.data.remote.parser.getFullPosterUrl
 private val Gold = Color(0xFFFFD700)
 private val DarkBackground = Color(0xFF0A0A0A)
 private const val TAG = "GenreScreen"
+private const val PAGE_SIZE = 40
 
 @Composable
 fun GenreScreen(
@@ -40,24 +42,66 @@ fun GenreScreen(
     onBack: () -> Unit,
     onAnimeClick: (String, String) -> Unit
 ) {
-    val context = LocalContext.current
+    // ✅ Оптимизация 1: AnimeParser в remember (один экземпляр)
+    val parser = remember { AnimeParser() }
 
     var animeList by remember { mutableStateOf<List<Anime>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
+    var isLoadingMore by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var currentPage by remember { mutableStateOf(1) }
+    var hasMorePages by remember { mutableStateOf(true) }
 
+    // ✅ Оптимизация 2: Пагинация — отслеживание скролла
+    val gridState = rememberLazyGridState()
+
+    // Первая загрузка
     LaunchedEffect(genreId) {
         Log.d(TAG, "🎭 Загружаем аниме жанра #$genreId ($genreName)")
         try {
-            val parser = AnimeParser()
-            val results = parser.fetchReleasesByGenre(genreId, page = 1, limit = 40)
+            val results = parser.fetchReleasesByGenre(genreId, page = 1, limit = PAGE_SIZE)
             animeList = results
+            currentPage = 1
+            hasMorePages = results.size >= PAGE_SIZE
             isLoading = false
             Log.d(TAG, "✅ Найдено: ${results.size} аниме")
         } catch (e: Exception) {
             Log.e(TAG, "❌ Ошибка: ${e.message}")
             errorMessage = e.message
             isLoading = false
+        }
+    }
+
+    // ✅ Подгрузка при скролле до конца
+    val lastVisibleItem by remember {
+        derivedStateOf {
+            gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+        }
+    }
+
+    LaunchedEffect(lastVisibleItem) {
+        if (lastVisibleItem >= animeList.size - 6 && hasMorePages && !isLoadingMore && !isLoading) {
+            isLoadingMore = true
+            val nextPage = currentPage + 1
+            Log.d(TAG, "📄 Подгружаем страницу $nextPage...")
+
+            try {
+                val moreResults = parser.fetchReleasesByGenre(genreId, page = nextPage, limit = PAGE_SIZE)
+                if (moreResults.isNotEmpty()) {
+                    // Убираем дубликаты по ID
+                    val existingIds = animeList.map { it.id }.toSet()
+                    val newItems = moreResults.filter { it.id !in existingIds }
+                    animeList = animeList + newItems
+                    currentPage = nextPage
+                    hasMorePages = moreResults.size >= PAGE_SIZE
+                    Log.d(TAG, "✅ Подгружено: ${newItems.size} новых аниме (всего: ${animeList.size})")
+                } else {
+                    hasMorePages = false
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "❌ Ошибка подгрузки: ${e.message}")
+            }
+            isLoadingMore = false
         }
     }
 
@@ -105,9 +149,10 @@ fun GenreScreen(
             else -> {
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(2),
+                    state = gridState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(
-                        top = 72.dp,  // ← Уменьшил с 80.dp до 72.dp
+                        top = 72.dp,
                         start = 16.dp,
                         end = 16.dp,
                         bottom = 100.dp
@@ -121,11 +166,29 @@ fun GenreScreen(
                             onClick = { onAnimeClick(anime.id, anime.title) }
                         )
                     }
+
+                    // ✅ Индикатор подгрузки внизу
+                    if (isLoadingMore) {
+                        item {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(
+                                    color = Gold,
+                                    modifier = Modifier.size(32.dp),
+                                    strokeWidth = 2.dp
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
 
-        // ✅ TOPBAR - более компактный и расположен выше
+        // TOPBAR
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -146,13 +209,13 @@ fun GenreScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(56.dp)  // ← Уменьшил с 64.dp до 56.dp
-                    .padding(horizontal = 4.dp),  // ← Уменьшил горизонтальный padding
+                    .height(56.dp)
+                    .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(
                     onClick = onBack,
-                    modifier = Modifier.size(48.dp)  // ← Фиксированный размер
+                    modifier = Modifier.size(48.dp)
                 ) {
                     Icon(
                         Icons.AutoMirrored.Filled.ArrowBack,
@@ -166,7 +229,7 @@ fun GenreScreen(
                     color = Color.White,
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(start = 4.dp)  // ← Уменьшил отступ
+                    modifier = Modifier.padding(start = 4.dp)
                 )
             }
         }

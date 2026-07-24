@@ -50,22 +50,25 @@ fun PlayerScreen(
     initialEpisodeIndex: Int,
     onBack: () -> Unit
 ) {
+
     // ==========================================
     // 1. КОНТЕКСТ И КОНФИГУРАЦИЯ
     // ==========================================
+
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     // ==========================================
-    // 2. ПРОСТОЕ УПРАВЛЕНИЕ БАРАМИ ПО ОРИЕНТАЦИИ
+    // 2. СИСТЕМНЫЕ БАРЫ ПО ОРИЕНТАЦИИ
     // ==========================================
+
     LaunchedEffect(isLandscape) {
         val activity = context as? android.app.Activity ?: return@LaunchedEffect
         val window = activity.window
-        val insetsController = WindowCompat.getInsetsController(window, window.decorView)
 
+        val insetsController = WindowCompat.getInsetsController(window, window.decorView)
         insetsController.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
 
@@ -77,33 +80,56 @@ fun PlayerScreen(
     }
 
     // ==========================================
-    // 3. ЗАГРУЗКА СЕРИЙ (из кэша или с сервера)
+    // 3. ЗАГРУЗКА СЕРИЙ
+    //    ✅ Проверяет currentAnimeId != animeId
+    //    ✅ Использует loadAnimeForPlayer
     // ==========================================
-    LaunchedEffect(animeId) {
-        if (viewModel.cachedAnimeId == animeId && viewModel.episodesList.isEmpty()) {
+
+    LaunchedEffect(animeId, initialEpisodeIndex) {
+        val needLoad = viewModel.currentAnimeId != animeId ||
+                viewModel.episodesList.isEmpty()
+
+        if (needLoad) {
+            viewModel.ensureLoadingForAnime(animeId)
+
+            if (viewModel.cachedAnimeId == animeId && viewModel.cachedEpisodes.isNotEmpty()) {
+                viewModel.setEpisodes(
+                    animeId,
+                    viewModel.cachedDetails?.title ?: "",
+                    viewModel.cachedEpisodes,
+                    initialEpisodeIndex
+                )
+            } else {
+                viewModel.loadAnimeForPlayer(animeId, initialEpisodeIndex)
+            }
+        } else if (viewModel.currentEpisodeIndex != initialEpisodeIndex) {
             viewModel.setEpisodes(
                 animeId,
-                viewModel.cachedDetails?.title ?: "",
-                viewModel.cachedEpisodes,
+                viewModel.animeTitle,
+                viewModel.episodesList,
                 initialEpisodeIndex
             )
-        } else if (viewModel.episodesList.isEmpty()) {
-            viewModel.loadEpisodes(animeId, "", initialEpisodeIndex)
-        } else if (viewModel.currentEpisodeIndex != initialEpisodeIndex) {
-            viewModel.setEpisodes(animeId, viewModel.animeTitle, viewModel.episodesList, initialEpisodeIndex)
         }
     }
 
     // ==========================================
-    // 4. ПОЛУЧЕНИЕ ТЕКУЩЕЙ СЕРИИ
+    // 4. ТЕКУЩАЯ СЕРИЯ
     // ==========================================
+
     val currentEpisode = viewModel.getCurrentEpisode()
     val videoUrls = viewModel.getCurrentQualityMap()
-    val episodeTitle = currentEpisode?.title ?: "Серия ${viewModel.currentEpisodeIndex + 1}"
 
-    if (viewModel.isLoading || currentEpisode == null) {
+    val episodeTitle = currentEpisode?.title
+        ?: "Серия ${viewModel.currentEpisodeIndex + 1}"
+
+    // ✅ Если аниме другое — показываем лоадер
+    val isWrongAnime = viewModel.currentAnimeId != animeId
+
+    if (viewModel.isLoading || currentEpisode == null || isWrongAnime) {
         Box(
-            modifier = Modifier.fillMaxSize().background(Color.Black),
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black),
             contentAlignment = Alignment.Center
         ) {
             CircularProgressIndicator(color = Gold)
@@ -112,41 +138,88 @@ fun PlayerScreen(
     }
 
     // ==========================================
-    // 5. ОБЪЯВЛЕНИЕ ВСЕХ СОСТОЯНИЙ (ИСПРАВЛЕНО!)
+    // 5. СОСТОЯНИЕ ВОССТАНОВЛЕНИЯ
+    //    ✅ remember с ключами (animeId, initialEpisodeIndex)
     // ==========================================
-    // ✅ Читаем состояние ОДИН РАЗ при первом запуске
-    val playerState = remember { viewModel.getPlayerStateToRestore() }
+
+    val playerState = remember(animeId, initialEpisodeIndex) {
+        viewModel.getPlayerStateToRestore()
+    }
+
     val restoredPosition = playerState?.first ?: 0L
     val restoredPlaying = playerState?.second ?: true
 
-    var needsRestore by remember { mutableStateOf(restoredPosition > 0L) }
-    var restorePosition by remember { mutableStateOf(restoredPosition) }
-    var hasClearedState by remember { mutableStateOf(false) }
+    var needsRestore by remember(animeId, initialEpisodeIndex) {
+        mutableStateOf(restoredPosition > 0L)
+    }
 
-    // ✅ Очищаем состояние после первого применения
-    LaunchedEffect(Unit) {
+    var restorePosition by remember(animeId, initialEpisodeIndex) {
+        mutableStateOf(restoredPosition)
+    }
+
+    var hasClearedState by remember(animeId, initialEpisodeIndex) {
+        mutableStateOf(false)
+    }
+
+    LaunchedEffect(animeId, initialEpisodeIndex) {
         if (!hasClearedState && playerState != null) {
             viewModel.clearPlayerState()
             hasClearedState = true
         }
     }
 
-    var showControls by remember { mutableStateOf(true) }
-    var isPlaying by remember { mutableStateOf(true) }
-    var currentPosition by remember { mutableStateOf(restoredPosition) }
-    var duration by remember { mutableStateOf(0L) }
-    var isDragging by remember { mutableStateOf(false) }
-    var selectedQuality by remember { mutableStateOf("1080") }
-    var showRewindAnimation by remember { mutableStateOf(false) }
-    var showForwardAnimation by remember { mutableStateOf(false) }
-    var rewindText by remember { mutableStateOf("") }
-    var forwardText by remember { mutableStateOf("") }
+    // ==========================================
+    // 6. UI-СОСТОЯНИЕ
+    //    ✅ remember с ключами
+    //    ✅ isPlaying из restoredPlaying
+    // ==========================================
+
+    var showControls by remember(animeId, initialEpisodeIndex) {
+        mutableStateOf(true)
+    }
+
+    var isPlaying by remember(animeId, initialEpisodeIndex) {
+        mutableStateOf(restoredPlaying)
+    }
+
+    var currentPosition by remember(animeId, initialEpisodeIndex) {
+        mutableStateOf(restoredPosition)
+    }
+
+    var duration by remember(animeId, initialEpisodeIndex) {
+        mutableStateOf(0L)
+    }
+
+    var isDragging by remember {
+        mutableStateOf(false)
+    }
+
+    var selectedQuality by remember(animeId, initialEpisodeIndex) {
+        mutableStateOf("1080")
+    }
+
+    var showRewindAnimation by remember {
+        mutableStateOf(false)
+    }
+
+    var showForwardAnimation by remember {
+        mutableStateOf(false)
+    }
+
+    var rewindText by remember {
+        mutableStateOf("")
+    }
+
+    var forwardText by remember {
+        mutableStateOf("")
+    }
 
     val scope = rememberCoroutineScope()
 
     // ==========================================
-    // 6. СОЗДАНИЕ EXOPLAYER (ИСПРАВЛЕНО!)
+    // 7. EXOPLAYER
     // ==========================================
+
     val exoPlayer = remember {
         ExoPlayer.Builder(context)
             .build()
@@ -157,8 +230,10 @@ fun PlayerScreen(
     }
 
     // ==========================================
-    // 7. LISTENER ДЛЯ ВОССТАНОВЛЕНИЯ ПОЗИЦИИ
+    // 8. LISTENER ДЛЯ ВОССТАНОВЛЕНИЯ ПОЗИЦИИ
+    //    ✅ consumeResumePosition после seek
     // ==========================================
+
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -166,31 +241,43 @@ fun PlayerScreen(
                     if (needsRestore && restorePosition > 0L) {
                         exoPlayer.seekTo(restorePosition)
                         needsRestore = false
+                        viewModel.consumeResumePosition()
                     }
+
                     if (isPlaying) {
                         exoPlayer.play()
                     }
                 }
             }
+
+            // ✅ Синхронизация UI с реальным состоянием плеера
+            override fun onIsPlayingChanged(isPlayingNow: Boolean) {
+                isPlaying = isPlayingNow
+            }
         }
+
         exoPlayer.addListener(listener)
+
         onDispose {
             exoPlayer.removeListener(listener)
         }
     }
 
     // ==========================================
-    // 8. ЗАГРУЗКА НОВОЙ СЕРИИ (ИСПРАВЛЕНО!)
+    // 9. ЗАГРУЗКА ТЕКУЩЕЙ СЕРИИ
     // ==========================================
+
     LaunchedEffect(currentEpisode, videoUrls) {
-        Log.d(TAG, "🔍 LaunchedEffect: episode=${currentEpisode?.title}, urls=$videoUrls")
+        Log.d(TAG, "🎬 LaunchedEffect: episode=${currentEpisode?.title}, urls=$videoUrls")
 
         if (currentEpisode == null) {
             Log.w(TAG, "⚠️ currentEpisode = null")
             return@LaunchedEffect
         }
 
-        val urls = videoUrls ?: viewModel.getCurrentQualityMap() ?: emptyMap()
+        val urls = videoUrls
+            ?: viewModel.getCurrentQualityMap()
+            ?: emptyMap()
 
         if (urls.isEmpty()) {
             Log.e(TAG, "❌ Нет URL для видео!")
@@ -204,15 +291,17 @@ fun PlayerScreen(
             ?: urls.values.firstOrNull()
             ?: ""
 
-        Log.d(TAG, "🎯 URL для ${selectedQuality}p: ${url.take(50)}...")
+        Log.d(TAG, "🔗 URL для ${selectedQuality}p: ${url.take(50)}...")
 
         if (url.isNotEmpty()) {
-            Log.d(TAG, "🎬 Загрузка серии: ${currentEpisode.title}")
+            Log.d(TAG, "▶️ Загрузка серии: ${currentEpisode.title}")
+
             exoPlayer.setMediaItem(MediaItem.fromUri(url))
             exoPlayer.prepare()
 
             if (viewModel.savedPosition > 0L) {
-                Log.d(TAG, "▶️ Восстановление: ${viewModel.savedPosition}ms")
+                Log.d(TAG, "⏱ Восстановление: ${viewModel.savedPosition}ms")
+
                 restorePosition = viewModel.savedPosition
                 needsRestore = true
                 isPlaying = viewModel.wasPlaying
@@ -223,11 +312,15 @@ fun PlayerScreen(
     }
 
     // ==========================================
-    // 9. ✅ СМЕНА КАЧЕСТВА (ИСПРАВЛЕНО!)
+    // 10. СМЕНА КАЧЕСТВА
     // ==========================================
+
     LaunchedEffect(selectedQuality) {
         if (viewModel.isLoading || currentEpisode == null) return@LaunchedEffect
-        if (exoPlayer.duration <= 0L && exoPlayer.currentPosition <= 0L) return@LaunchedEffect
+
+        if (exoPlayer.duration <= 0L && exoPlayer.currentPosition <= 0L) {
+            return@LaunchedEffect
+        }
 
         val url = videoUrls?.get(selectedQuality)
             ?: videoUrls?.get("1080")
@@ -239,7 +332,7 @@ fun PlayerScreen(
             val currentPositionToRestore = exoPlayer.currentPosition
             val wasPlayingBefore = exoPlayer.isPlaying
 
-            Log.d(TAG, "🔄 Смена качества на ${selectedQuality}p, позиция: ${currentPositionToRestore}ms")
+            Log.d(TAG, "🎚 Смена качества на ${selectedQuality}p, позиция: ${currentPositionToRestore}ms")
 
             exoPlayer.setMediaItem(MediaItem.fromUri(url))
             exoPlayer.prepare()
@@ -249,9 +342,11 @@ fun PlayerScreen(
                     override fun onPlaybackStateChanged(playbackState: Int) {
                         if (playbackState == Player.STATE_READY) {
                             exoPlayer.seekTo(currentPositionToRestore)
+
                             if (wasPlayingBefore) {
                                 exoPlayer.play()
                             }
+
                             exoPlayer.removeListener(this)
                         }
                     }
@@ -263,22 +358,27 @@ fun PlayerScreen(
     }
 
     // ==========================================
-    // 10. ОБНОВЛЕНИЕ ПОЗИЦИИ И THROTTLED СОХРАНЕНИЕ
+    // 11. ОБНОВЛЕНИЕ ПОЗИЦИИ
+    //     ✅ savePlayerState с duration
     // ==========================================
+
     LaunchedEffect(exoPlayer) {
         while (true) {
             if (!isDragging) {
                 currentPosition = exoPlayer.currentPosition
                 duration = exoPlayer.duration.coerceAtLeast(0L)
-                viewModel.savePlayerState(currentPosition, isPlaying)
+
+                viewModel.savePlayerState(currentPosition, duration, isPlaying)
             }
+
             delay(500)
         }
     }
 
     // ==========================================
-    // 11. АВТОСКРЫТИЕ КОНТРОЛОВ
+    // 12. АВТОСКРЫТИЕ КОНТРОЛОВ
     // ==========================================
+
     LaunchedEffect(showControls, isPlaying) {
         if (showControls && isPlaying) {
             delay(3000)
@@ -287,37 +387,54 @@ fun PlayerScreen(
     }
 
     // ==========================================
-    // 12. LIFECYCLE OBSERVER
+    // 13. LIFECYCLE
+    //     ✅ savePlayerStateNow с duration
     // ==========================================
+
     DisposableEffect(lifecycleOwner) {
         viewModel.initRepository(context)
 
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
-                    viewModel.savePlayerStateNow(exoPlayer.currentPosition, isPlaying)
+                    viewModel.savePlayerStateNow(
+                        exoPlayer.currentPosition,
+                        duration,
+                        isPlaying
+                    )
                     exoPlayer.pause()
                 }
+
                 Lifecycle.Event.ON_RESUME -> {
                     if (isPlaying) {
                         exoPlayer.play()
                     }
                 }
+
                 else -> {}
             }
         }
+
         lifecycleOwner.lifecycle.addObserver(observer)
+
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            viewModel.savePlayerStateNow(exoPlayer.currentPosition, isPlaying)
+
+            viewModel.savePlayerStateNow(
+                exoPlayer.currentPosition,
+                duration,
+                isPlaying
+            )
+
             exoPlayer.stop()
             exoPlayer.release()
         }
     }
 
     // ==========================================
-    // 13. ОСНОВНОЙ UI
+    // 14. ОСНОВНОЙ UI
     // ==========================================
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -326,12 +443,17 @@ fun PlayerScreen(
                 detectTapGestures(
                     onDoubleTap = { offset ->
                         val screenWidth = size.width
+
                         if (offset.x < screenWidth / 2) {
-                            val newPosition = (exoPlayer.currentPosition - 10000).coerceAtLeast(0L)
+                            val newPosition = (exoPlayer.currentPosition - 10000)
+                                .coerceAtLeast(0L)
+
                             exoPlayer.seekTo(newPosition)
                             currentPosition = newPosition
+
                             rewindText = "-10"
                             showRewindAnimation = true
+
                             scope.launch {
                                 delay(800)
                                 showRewindAnimation = false
@@ -339,15 +461,19 @@ fun PlayerScreen(
                         } else {
                             val newPosition = (exoPlayer.currentPosition + 10000)
                                 .coerceAtMost(exoPlayer.duration.coerceAtLeast(0L))
+
                             exoPlayer.seekTo(newPosition)
                             currentPosition = newPosition
+
                             forwardText = "+10"
                             showForwardAnimation = true
+
                             scope.launch {
                                 delay(800)
                                 showForwardAnimation = false
                             }
                         }
+
                         showControls = true
                     },
                     onTap = {
@@ -356,17 +482,20 @@ fun PlayerScreen(
                 )
             }
     ) {
+
         AndroidView(
             factory = { ctx ->
                 PlayerView(ctx).apply {
                     player = exoPlayer
                     useController = false
                     setBackgroundColor(android.graphics.Color.BLACK)
+                    keepScreenOn = true
                 }
             },
             modifier = Modifier.fillMaxSize()
         )
 
+        // Перемотка назад
         AnimatedVisibility(
             visible = showRewindAnimation,
             enter = fadeIn(),
@@ -381,13 +510,16 @@ fun PlayerScreen(
                     .background(BlackTransparent),
                 contentAlignment = Alignment.Center
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
                     Icon(
                         imageVector = Icons.Default.Replay10,
                         contentDescription = null,
                         tint = Gold,
                         modifier = Modifier.size(40.dp)
                     )
+
                     Text(
                         text = rewindText,
                         color = Gold,
@@ -398,6 +530,7 @@ fun PlayerScreen(
             }
         }
 
+        // Перемотка вперёд
         AnimatedVisibility(
             visible = showForwardAnimation,
             enter = fadeIn(),
@@ -412,13 +545,16 @@ fun PlayerScreen(
                     .background(BlackTransparent),
                 contentAlignment = Alignment.Center
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
                     Icon(
                         imageVector = Icons.Default.Forward10,
                         contentDescription = null,
                         tint = Gold,
                         modifier = Modifier.size(40.dp)
                     )
+
                     Text(
                         text = forwardText,
                         color = Gold,
@@ -429,6 +565,7 @@ fun PlayerScreen(
             }
         }
 
+        // Контролы
         AnimatedVisibility(
             visible = showControls,
             enter = fadeIn(),
@@ -450,7 +587,7 @@ fun PlayerScreen(
                 onDrag = { currentPosition = it.toLong() },
                 onPlayPause = {
                     if (isPlaying) exoPlayer.pause() else exoPlayer.play()
-                    isPlaying = !isPlaying
+                    // ✅ isPlaying обновится автоматически через onIsPlayingChanged
                 },
                 onPrevious = { viewModel.previousEpisode() },
                 onNext = { viewModel.nextEpisode() },
@@ -463,7 +600,7 @@ fun PlayerScreen(
 }
 
 // ==========================================
-// 🎛️ КОНТРОЛЫ
+// 🎛 КОНТРОЛЫ
 // ==========================================
 
 @Composable
@@ -486,13 +623,18 @@ private fun PlayerControls(
     canNext: Boolean
 ) {
     Box(modifier = Modifier.fillMaxSize()) {
+
+        // Верхняя панель
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.TopCenter)
                 .background(
                     brush = Brush.verticalGradient(
-                        colors = listOf(BlackTransparent, Color.Transparent)
+                        colors = listOf(
+                            BlackTransparent,
+                            Color.Transparent
+                        )
                     )
                 )
                 .padding(16.dp)
@@ -508,7 +650,9 @@ private fun PlayerControls(
                         tint = Color.White
                     )
                 }
+
                 Spacer(modifier = Modifier.width(8.dp))
+
                 Text(
                     text = episodeTitle,
                     color = Color.White,
@@ -517,7 +661,9 @@ private fun PlayerControls(
                     maxLines = 1,
                     modifier = Modifier.weight(1f)
                 )
+
                 Spacer(modifier = Modifier.width(8.dp))
+
                 QualitySelector(
                     selectedQuality = selectedQuality,
                     videoUrls = videoUrls,
@@ -526,6 +672,7 @@ private fun PlayerControls(
             }
         }
 
+        // Центральные кнопки
         Row(
             modifier = Modifier
                 .align(Alignment.Center)
@@ -576,13 +723,17 @@ private fun PlayerControls(
             }
         }
 
+        // Нижний слайдер
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.BottomCenter)
                 .background(
                     brush = Brush.verticalGradient(
-                        colors = listOf(Color.Transparent, BlackTransparent)
+                        colors = listOf(
+                            Color.Transparent,
+                            BlackTransparent
+                        )
                     )
                 )
                 .padding(16.dp)
@@ -614,6 +765,7 @@ private fun PlayerControls(
                     color = Color.White,
                     fontSize = 12.sp
                 )
+
                 Text(
                     text = formatTime(duration),
                     color = Color.White,
@@ -660,6 +812,7 @@ private fun QualitySelector(
 
 private fun formatTime(millis: Long): String {
     val totalSeconds = millis / 1000
+
     val hours = totalSeconds / 3600
     val minutes = (totalSeconds % 3600) / 60
     val seconds = totalSeconds % 60
