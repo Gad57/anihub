@@ -39,10 +39,33 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import com.gad57.anihub.data.repository.SavedAnimeRepository
 import kotlinx.coroutines.launch
-
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collect
+// ==========================================
+// 📲 ПРИЁМНИК КЛИКОВ ПО УВЕДОМЛЕНИЯМ
+// MainActivity пишет сюда animeId, NavGraph — открывает карточку
+// ==========================================
+object DeepLinkState {
+    val pendingAnimeId = MutableStateFlow<String?>(null)
+}
 @Composable
 fun NavGraph() {
+
     val navController = rememberNavController()
+
+    // ✅ Клик по уведомлению → открыть карточку аниме
+    LaunchedEffect(Unit) {
+        DeepLinkState.pendingAnimeId.collect { animeId ->
+            if (animeId != null) {
+                navController.navigate("episodes/$animeId") {
+                    launchSingleTop = true
+                }
+                DeepLinkState.pendingAnimeId.value = null   // сбрасываем, чтобы не повторилось
+            }
+        }
+    }
+
+
     val context = LocalContext.current
     val activity = context as? MainActivity
     val playerViewModel: PlayerViewModel = viewModel()
@@ -250,7 +273,10 @@ fun NavGraph() {
                     animeId = animeId,
                     initialEpisodeIndex = episodeIndex,
                     onBack = {
-                        navController.popBackStack()
+                        navController.navigate("episodes/$animeId") {
+                            popUpTo("player/{animeId}/{episodeIndex}") { inclusive = true }
+                            launchSingleTop = true
+                        }
                         activity?.showSystemBars()
                     }
                 )

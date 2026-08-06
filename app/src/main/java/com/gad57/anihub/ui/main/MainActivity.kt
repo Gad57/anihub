@@ -1,6 +1,7 @@
 package com.gad57.anihub.ui.main
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -27,6 +28,7 @@ import com.gad57.anihub.data.local.DiskCache
 import com.gad57.anihub.data.remote.firestore.FirestoreSync
 import com.gad57.anihub.data.remote.parser.AnimeParser
 import com.gad57.anihub.data.worker.NewEpisodesWorker
+import com.gad57.anihub.ui.navigation.DeepLinkState
 import com.gad57.anihub.ui.navigation.NavGraph
 import com.gad57.anihub.ui.theme.AniHubTheme
 import com.google.firebase.auth.FirebaseAuth
@@ -44,7 +46,7 @@ class MainActivity : ComponentActivity() {
         // ✅ Инициализация пула ExoPlayer (3 плеера + кэш видео 200 МБ)
         PlayerPool.init(this)
 
-        // ✅ Уведомления о новых сериях (каждые 6 часов)
+        // ✅ Уведомления о новых сериях (каждый час)
         scheduleNewEpisodesCheck()
 
         // ✅ Запрос разрешения на уведомления (Android 13+)
@@ -75,6 +77,9 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        // ✅ Обработка клика по уведомлению (холодный старт)
+        handleDeepLink(intent)
+
         setContent {
             AniHubTheme {
                 Surface(
@@ -88,6 +93,23 @@ class MainActivity : ComponentActivity() {
     }
 
     // ==========================================
+    // ✅ КЛИК ПО УВЕДОМЛЕНИЮ (приложение в фоне)
+    // ==========================================
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleDeepLink(intent)
+    }
+
+    private fun handleDeepLink(intent: Intent?) {
+        val animeId = intent?.getStringExtra("animeId")
+        if (!animeId.isNullOrEmpty()) {
+            DeepLinkState.pendingAnimeId.value = animeId
+            intent.removeExtra("animeId")   // чтобы не сработало повторно
+        }
+    }
+
+    // ==========================================
     // УВЕДОМЛЕНИЯ О НОВЫХ СЕРИЯХ
     // ==========================================
 
@@ -97,14 +119,14 @@ class MainActivity : ComponentActivity() {
             .build()
 
         val request = PeriodicWorkRequestBuilder<NewEpisodesWorker>(
-            6, TimeUnit.HOURS
+            1, TimeUnit.HOURS   // ✅ каждый час (было 6)
         )
             .setConstraints(constraints)
             .build()
 
         WorkManager.getInstance(this).enqueueUniquePeriodicWork(
             "new_episodes_check",
-            ExistingPeriodicWorkPolicy.KEEP,
+            ExistingPeriodicWorkPolicy.REPLACE,   // ✅ работает во всех версиях
             request
         )
     }

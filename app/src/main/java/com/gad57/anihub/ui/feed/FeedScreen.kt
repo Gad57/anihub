@@ -53,6 +53,17 @@ private val BlackTransparent = Color.Black.copy(alpha = 0.7f)
 
 private val gson = Gson()
 
+// ==========================================
+// 🧠 ПАМЯТЬ ЛЕНТЫ
+// Переживает уход с экрана (singleton живёт всё время работы приложения).
+// ==========================================
+private object FeedState {
+    var lastPage: Int = 0
+    var lastAnimeId: String? = null   // ✅ надёжный якорь — id текущего аниме
+    var cachedItems: List<FeedItem> = emptyList()
+    val playbackPositions: MutableMap<String, Long> = mutableMapOf()
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FeedScreen(onAnimeClick: (String) -> Unit) {
@@ -62,15 +73,38 @@ fun FeedScreen(onAnimeClick: (String) -> Unit) {
     val savedIds by savedRepository.savedIds.collectAsState(initial = emptySet())
     val scope = rememberCoroutineScope()
 
-    var feedItems by remember { mutableStateOf<List<FeedItem>>(emptyList()) }
-    var isLoading by remember { mutableStateOf(true) }
-    val pagerState = rememberPagerState { feedItems.size }
+    // ✅ Стартуем сразу из кэша (если есть) — без спиннера и мерцания при возврате
+    var feedItems by remember { mutableStateOf(FeedState.cachedItems) }
+    var isLoading by remember { mutableStateOf(FeedState.cachedItems.isEmpty()) }
+
+    // ✅ Pager стартует с той страницы, на которой остановились
+    val pagerState = rememberPagerState(
+        initialPage = FeedState.lastPage.coerceIn(
+            0, (FeedState.cachedItems.size - 1).coerceAtLeast(0)
+        )
+    ) { feedItems.size }
+
+    // ==========================================
+    // ✅ ПРИ ОБНОВЛЕНИИ СПИСКА — ВОЗВРАТ К НУЖНОМУ ВИДЕО ПО animeId
+    //    Спасает, когда сервер вернул список в другом порядке (сдвиг).
+    // ==========================================
+    LaunchedEffect(feedItems) {
+        val targetId = FeedState.lastAnimeId
+        if (targetId != null && feedItems.isNotEmpty()) {
+            val idx = feedItems.indexOfFirst { it.animeId == targetId }
+            if (idx >= 0) {
+                pagerState.scrollToPage(idx)
+            }
+        }
+    }
 
     // ==========================================
     // ЗАГРУЗКА ЛЕНТЫ
     // ==========================================
 
     LaunchedEffect(Unit) {
+        // Если кэш есть — он уже показан (см. инициализацию выше),
+        // здесь просто обновляем данные из сети в фоне.
         Log.d("FeedScreen", "📡 Запрос к серверу...")
 
         val request = Request.Builder()
@@ -102,6 +136,7 @@ fun FeedScreen(onAnimeClick: (String) -> Unit) {
             try {
                 val items = gson.fromJson(result, Array<FeedItem>::class.java).toList()
                 feedItems = items
+                FeedState.cachedItems = items   // ✅ кешируем список
                 Log.d("FeedScreen", "✅ Загружено ${items.size} видео")
             } catch (e: Exception) {
                 Log.d("FeedScreen", "❌ Ошибка парсинга: ${e.message}")
@@ -111,8 +146,15 @@ fun FeedScreen(onAnimeClick: (String) -> Unit) {
     }
 
     // ==========================================
-    // ОСВОБОЖДЕНИЕ ПУЛА ПЛЕЕРОВ + КЭША ПРИ ВЫХОДЕ
+    // 🧠 ЗАПОМИНАЕМ СТРАНИЦУ, animeId И СПИСОК ПРИ УХОДЕ С ЭКРАНА
     // ==========================================
+    DisposableEffect(pagerState) {
+        onDispose {
+            FeedState.lastPage = pagerState.currentPage
+            FeedState.lastAnimeId = feedItems.getOrNull(pagerState.currentPage)?.animeId
+            FeedState.cachedItems = feedItems
+        }
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         when {
@@ -182,6 +224,9 @@ fun FeedVideoPlayer(
         return
     }
 
+    // ✅ non-null ссылка на url, чтобы её видели лямбды (onDispose и т.д.)
+    val currentUrl: String = videoUrl
+
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var isPlaying by remember { mutableStateOf(true) }
@@ -190,14 +235,16 @@ fun FeedVideoPlayer(
     var isBuffering by remember { mutableStateOf(true) }
 
     // ==========================================
-    // ✅ БЕРЁМ ПЛЕЕР ИЗ ПУЛА + ОГРАНИЧЕНИЕ ГРОМКОСТИ
+    // ✅ БЕРЁМ ПЛЕЕР ИЗ ПУЛА + ГРОМКОСТЬ + ВОССТАНОВЛЕНИЕ ПОЗИЦИИ
     // ==========================================
 
     val exoPlayer = remember {
+        val savedPos = FeedState.playbackPositions[currentUrl] ?: 0L
         PlayerPool.acquire(context).apply {
-            val mediaItem = MediaItem.fromUri(videoUrl)
+            val mediaItem = MediaItem.fromUri(currentUrl)
             setMediaItem(mediaItem)
             prepare()
+            if (savedPos > 0L) seekTo(savedPos)  // ✅ продолжить с того же места
             playWhenReady = true
             volume = 0.7f  // ✅ 70% — громкие тише, тихие почти не меняются
         }
@@ -245,6 +292,8 @@ fun FeedVideoPlayer(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+            // ✅ Запоминаем, где остановилось видео, прежде чем вернуть плеер в пул
+            FeedState.playbackPositions[currentUrl] = exoPlayer.currentPosition
             PlayerPool.release(exoPlayer)
         }
     }
